@@ -110,6 +110,9 @@
                                 <th class="p-2 border">Descripción</th>
                                 <th class="p-2 border">Usuario</th>
                                 <th class="p-2 border">Fecha</th>
+                                @if($caja->estado === 'ABIERTA')
+                                    <th class="p-2 border print:hidden">Acciones</th>
+                                @endif
                             </tr>
                         </thead>
 
@@ -119,16 +122,30 @@
                                     <td class="p-2 border">{{ $movimiento->tipo }}</td>
                                     <td class="p-2 border">Q {{ number_format($movimiento->monto, 2) }}</td>
                                     <td class="p-2 border">{{ $movimiento->referencia ?? '-' }}</td>
-                                    <td class="p-2 border">{{ $movimiento->descripcion ?? '-' }}</td>
+                                    <td class="p-2 border">
+                                        {{ $movimiento->descripcion ?? '-' }}
+                                        @if($movimiento->ediciones->isNotEmpty())
+                                            <div class="text-xs text-amber-700">Editada {{ $movimiento->ediciones->count() }} {{ $movimiento->ediciones->count() === 1 ? 'vez' : 'veces' }}</div>
+                                        @endif
+                                    </td>
                                     <td class="p-2 border">{{ $movimiento->usuario->name ?? '-' }}</td>
                                     <td class="p-2 border">
                                         @php($fechaMovimiento = $movimiento->fecha_movimiento ?? $movimiento->created_at)
                                         {{ $fechaMovimiento ? $fechaMovimiento->timezone(config('app.timezone'))->format('d/m/Y H:i') : '-' }}
                                     </td>
+                                    @if($caja->estado === 'ABIERTA')
+                                        <td class="p-2 border print:hidden">
+                                            @if($movimiento->esTransferenciaEditable())
+                                                <a href="{{ route('cajas.transferencia.edit', [$caja, $movimiento]) }}" class="text-blue-600 font-bold">Editar</a>
+                                            @else
+                                                -
+                                            @endif
+                                        </td>
+                                    @endif
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="6" class="p-4 text-center text-gray-500">
+                                    <td colspan="7" class="p-4 text-center text-gray-500">
                                         No hay movimientos registrados.
                                     </td>
                                 </tr>

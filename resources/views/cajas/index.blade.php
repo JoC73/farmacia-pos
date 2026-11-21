@@ -119,7 +119,8 @@
                                         <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b border-r text-left">Referencia</th>
                                         <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b border-r text-right">Monto</th>
                                         <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b border-r text-left">Usuario</th>
-                                        <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b text-left">Fecha</th>
+                                        <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b border-r text-left">Fecha</th>
+                                        <th class="sticky top-0 z-10 bg-gray-100 p-2 border-b text-left">Acciones</th>
                                     </tr>
                                 </thead>
 
@@ -130,13 +131,20 @@
                                             <td class="p-2 border-b border-r">{{ $transferencia->referencia ?? '-' }}</td>
                                             <td class="p-2 border-b border-r text-right whitespace-nowrap">Q {{ number_format($transferencia->monto, 2) }}</td>
                                             <td class="p-2 border-b border-r">{{ $transferencia->usuario->name ?? '-' }}</td>
-                                            <td class="p-2 border-b whitespace-nowrap">
+                                            <td class="p-2 border-b border-r whitespace-nowrap">
                                                 {{ ($transferencia->fecha_movimiento ?? $transferencia->created_at)->timezone(config('app.timezone'))->format('d/m/Y H:i') }}
+                                            </td>
+                                            <td class="p-2 border-b whitespace-nowrap">
+                                                @if($transferencia->caja?->estado === 'ABIERTA' && $transferencia->esTransferenciaEditable())
+                                                    <a href="{{ route('cajas.transferencia.edit', [$transferencia->caja, $transferencia]) }}" class="text-blue-600 font-bold">Editar</a>
+                                                @else
+                                                    -
+                                                @endif
                                             </td>
                                         </tr>
                                     @empty
                                         <tr>
-                                            <td colspan="5" class="p-4 text-center text-gray-500">
+                                            <td colspan="6" class="p-4 text-center text-gray-500">
                                                 No hay transferencias registradas.
                                             </td>
                                         </tr>

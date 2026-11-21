@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Caja;
 use App\Models\CorteMensualCaja;
 use App\Models\MovimientoCaja;
+use App\Models\MovimientoCajaEdicion;
 use App\Models\Sucursal;
 use App\Services\MonthlyCashCutoffService;
 
@@ -406,6 +407,98 @@ class CajaController extends Controller
             ->with('success', 'Transferencia a jefe registrada correctamente. El disponible de la sucursal fue actualizado.');
     }
 
+    public function editTransferencia(Caja $caja, MovimientoCaja $movimiento)
+    {
+        $this->validarTransferenciaEditable($caja, $movimiento);
+
+        $resumen = $this->resumenCaja($caja);
+        $maximo = round($resumen['disponible'] + (float) $movimiento->monto, 2);
+        $movimiento->load(['ediciones.usuario', 'usuario']);
+
+        return view('cajas.transferencia-editar', compact('caja', 'movimiento', 'resumen', 'maximo'));
+    }
+
+    public function updateTransferencia(Request $request, Caja $caja, MovimientoCaja $movimiento)
+    {
+        $this->validarTransferenciaEditable($caja, $movimiento);
+
+        $data = $request->validate([
+            'referencia' => 'required|string|max:120',
+            'fecha_movimiento' => 'required|date',
+            'monto' => 'required|numeric|min:0.01',
+            'descripcion' => 'nullable|string|max:500',
+        ]);
+
+        $error = null;
+
+        DB::transaction(function () use ($caja, $movimiento, $data, &$error) {
+            $cajaBloqueada = Caja::whereKey($caja->id)->lockForUpdate()->first();
+            $movimientoActual = MovimientoCaja::whereKey($movimiento->id)->lockForUpdate()->first();
+
+            if (! $cajaBloqueada || $cajaBloqueada->estado !== 'ABIERTA') {
+                $error = 'Solo se pueden editar transferencias de una caja abierta.';
+                return;
+            }
+
+            if (! $movimientoActual || ! $movimientoActual->esTransferenciaEditable() || (int) $movimientoActual->caja_id !== (int) $cajaBloqueada->id) {
+                $error = 'Esta transferencia no se puede editar.';
+                return;
+            }
+
+            $disponibleSinEsta = $this->resumenCaja($cajaBloqueada)['disponible'] + (float) $movimientoActual->monto;
+            $montoNuevo = round((float) $data['monto'], 2);
+
+            if ($montoNuevo > round($disponibleSinEsta, 2)) {
+                $error = 'La transferencia no puede superar el efectivo disponible para enviar al jefe.';
+                return;
+            }
+
+            $descripcionNueva = ($data['descripcion'] ?? null) ?: 'Transferencia a jefe';
+            $fechaNueva = \Illuminate\Support\Carbon::parse($data['fecha_movimiento']);
+            $fechaAnterior = $movimientoActual->fecha_movimiento;
+
+            $cambio = round((float) $movimientoActual->monto, 2) !== $montoNuevo
+                || (string) $movimientoActual->referencia !== (string) $data['referencia']
+                || (string) $movimientoActual->descripcion !== (string) $descripcionNueva
+                || ! $fechaAnterior
+                || $fechaAnterior->format('Y-m-d H:i') !== $fechaNueva->format('Y-m-d H:i');
+
+            if (! $cambio) {
+                return;
+            }
+
+            MovimientoCajaEdicion::create([
+                'movimiento_caja_id' => $movimientoActual->id,
+                'user_id' => auth()->id(),
+                'monto_anterior' => $movimientoActual->monto,
+                'monto_nuevo' => $montoNuevo,
+                'referencia_anterior' => $movimientoActual->referencia,
+                'referencia_nueva' => $data['referencia'],
+                'fecha_movimiento_anterior' => $fechaAnterior,
+                'fecha_movimiento_nueva' => $fechaNueva,
+                'descripcion_anterior' => $movimientoActual->descripcion,
+                'descripcion_nueva' => $descripcionNueva,
+            ]);
+
+            $movimientoActual->update([
+                'monto' => $montoNuevo,
+                'referencia' => $data['referencia'],
+                'fecha_movimiento' => $fechaNueva,
+                'descripcion' => $descripcionNueva,
+            ]);
+        });
+
+        if ($error) {
+            return back()
+                ->withInput()
+                ->withErrors(['monto' => $error]);
+        }
+
+        return redirect()
+            ->route('cajas.show', $caja)
+            ->with('success', 'Transferencia actualizada correctamente. El cambio quedo en el historial.');
+    }
+
     public function createCorteMensual()
     {
         $user = auth()->user();
@@ -532,6 +625,7 @@ class CajaController extends Controller
                     'tipo' => 'TRANSFERENCIA_JEFE',
                     'monto' => $montoTransferido,
                     'fecha_movimiento' => now(),
+                    'es_corte_mensual' => true,
                     'referencia' => $data['referencia'] ?? 'CORTE-MENSUAL-' . $data['periodo_year'] . '-' . str_pad((string) $data['periodo_month'], 2, '0', STR_PAD_LEFT),
                     'descripcion' => ($data['observacion'] ?? null) ?: 'Corte mensual de caja',
                 ]);
@@ -570,6 +664,7 @@ class CajaController extends Controller
             'sucursal',
             'movimientos' => fn ($query) => $query->latest('fecha_movimiento')->latest(),
             'movimientos.usuario',
+            'movimientos.ediciones',
         ]);
 
         $resumen = $this->resumenCaja($caja);
@@ -644,6 +739,14 @@ class CajaController extends Controller
             403,
             'Tu usuario no tiene permiso para registrar transferencias.'
         );
+    }
+
+    private function validarTransferenciaEditable(Caja $caja, MovimientoCaja $movimiento): void
+    {
+        $this->validarCajaParaTransferencia($caja);
+
+        abort_unless((int) $movimiento->caja_id === (int) $caja->id, 404);
+        abort_unless($movimiento->esTransferenciaEditable(), 403, 'Esta transferencia no se puede editar.');
     }
 
     private function efectivoDisponibleParaTransferencia(Caja $caja): float

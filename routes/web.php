@@ -281,6 +281,14 @@ Route::post('/cajas/{caja}/transferencia', [CajaController::class, 'storeTransfe
     ->name('cajas.transferencia.store')
     ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
 
+Route::get('/cajas/{caja}/transferencias/{movimiento}/editar', [CajaController::class, 'editTransferencia'])
+    ->name('cajas.transferencia.edit')
+    ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
+
+Route::put('/cajas/{caja}/transferencias/{movimiento}', [CajaController::class, 'updateTransferencia'])
+    ->name('cajas.transferencia.update')
+    ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
+
 Route::get('/cajas/{caja}', [CajaController::class, 'show'])
     ->name('cajas.show')
     ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
