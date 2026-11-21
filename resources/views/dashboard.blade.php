@@ -16,8 +16,12 @@
 
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
 
+            @php
+                $verTarjetasMensuales = auth()->user()->canViewMonthlyFinancials();
+            @endphp
+
             <!-- TARJETAS -->
-            <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-6 mb-6">
+            <div class="grid grid-cols-2 {{ $verTarjetasMensuales ? 'lg:grid-cols-5' : 'lg:grid-cols-3' }} gap-3 sm:gap-6 mb-6">
 
                 <!-- VENTAS HOY -->
                 <div class="bg-white shadow rounded p-4 sm:p-6 border-l-4 border-green-500">
@@ -49,6 +53,7 @@
 
                 </div>
 
+                @if($verTarjetasMensuales)
                 <!-- VENTAS MES -->
                 <div class="bg-white shadow rounded p-4 sm:p-6 border-l-4 border-blue-500">
 
@@ -74,6 +79,7 @@
                     </div>
 
                 </div>
+                @endif
 
                 <!-- CAJAS ABIERTAS -->
                 <div class="bg-white shadow rounded p-4 sm:p-6 border-l-4 border-red-500">

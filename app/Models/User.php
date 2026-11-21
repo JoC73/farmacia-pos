@@ -43,11 +43,24 @@ class User extends Authenticatable
      */
     public function canViewCosts(): bool
     {
+        return ! $this->isOnlyCajero();
+    }
+
+    /**
+     * Las tarjetas de ventas y compras del mes del dashboard son gerenciales.
+     */
+    public function canViewMonthlyFinancials(): bool
+    {
+        return ! $this->isOnlyCajero();
+    }
+
+    private function isOnlyCajero(): bool
+    {
         if (! $this->hasRole('Cajero')) {
-            return true;
+            return false;
         }
 
-        return $this->hasAnyRole([
+        return ! $this->hasAnyRole([
             'Administrador',
             'Administrador Global',
             'Super Usuario',
