@@ -4,13 +4,19 @@
         de {{ $productos->total() }} productos
     </div>
 
+    @php
+        $canViewCosts = auth()->user()->canViewCosts();
+    @endphp
+
     <table class="w-full border text-sm">
         <thead>
             <tr class="bg-gray-100">
                 <th class="p-2 border">Código</th>
                 <th class="p-2 border">Producto</th>
                 <th class="p-2 border">Categoría</th>
-                <th class="p-2 border">Costo</th>
+                @if($canViewCosts)
+                    <th class="p-2 border">Costo</th>
+                @endif
                 <th class="p-2 border">Precio</th>
                 <th class="p-2 border">Stock mín.</th>
                 <th class="p-2 border">Vence</th>
@@ -49,9 +55,11 @@
                         {{ $categoriaMostrada }}
                     </td>
 
-                    <td class="p-2 border">
-                        Q {{ number_format($costoMostrado, 2) }}
-                    </td>
+                    @if($canViewCosts)
+                        <td class="p-2 border">
+                            Q {{ number_format($costoMostrado, 2) }}
+                        </td>
+                    @endif
 
                     <td class="p-2 border">
                         Q {{ number_format($precioMostrado, 2) }}
@@ -132,7 +140,7 @@
                 </tr>
             @empty
                 <tr>
-                    <td colspan="9" class="p-4 text-center text-gray-500">
+                    <td colspan="{{ $canViewCosts ? 9 : 8 }}" class="p-4 text-center text-gray-500">
                         No hay productos registrados.
                     </td>
                 </tr>

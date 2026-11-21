@@ -37,6 +37,24 @@ class User extends Authenticatable
         return $this->hasAnyRole(['Super Usuario', 'Administrador Global']);
     }
 
+    /**
+     * El rol Cajero no puede ver costos. Si el usuario tiene ademas otro rol
+     * con responsabilidad sobre costos, conserva la visibilidad.
+     */
+    public function canViewCosts(): bool
+    {
+        if (! $this->hasRole('Cajero')) {
+            return true;
+        }
+
+        return $this->hasAnyRole([
+            'Administrador',
+            'Administrador Global',
+            'Super Usuario',
+            'Encargado Inventario',
+        ]);
+    }
+
     public function visibleSucursalId(): ?int
     {
         return $this->canViewAllSucursales()
