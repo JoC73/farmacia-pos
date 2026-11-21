@@ -11,9 +11,13 @@ use App\Services\MonthlyCashCutoffService;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class CajaController extends Controller
 {
+    private const VENTANA_DUPLICADO_MINUTOS = 10;
+
     public function index()
     {
         $user = auth()->user();
@@ -334,7 +338,9 @@ class CajaController extends Controller
     {
         $this->validarCajaParaEgreso($caja);
 
-        return view('cajas.egreso', compact('caja'));
+        $formToken = (string) Str::uuid();
+
+        return view('cajas.egreso', compact('caja', 'formToken'));
     }
 
     public function storeEgreso(Request $request, Caja $caja)
@@ -346,21 +352,45 @@ class CajaController extends Controller
             'fecha_movimiento' => 'required|date',
             'monto' => 'required|numeric|min:0.01',
             'descripcion' => 'nullable|string|max:500',
+            'form_token' => 'nullable|string|max:64',
         ]);
 
-        MovimientoCaja::create([
-            'caja_id' => $caja->id,
-            'user_id' => auth()->id(),
-            'tipo' => 'EGRESO',
-            'monto' => $data['monto'],
-            'fecha_movimiento' => $data['fecha_movimiento'],
-            'referencia' => $data['referencia'],
-            'descripcion' => $data['descripcion'] ?? null,
-        ]);
+        $registrado = DB::transaction(function () use ($caja, $data) {
+            $cajaBloqueada = Caja::whereKey($caja->id)->lockForUpdate()->first();
+
+            if (! $cajaBloqueada || $cajaBloqueada->estado !== 'ABIERTA') {
+                return null;
+            }
+
+            if ($this->movimientoYaRegistrado($cajaBloqueada, $data['form_token'] ?? null)) {
+                return false;
+            }
+
+            MovimientoCaja::create([
+                'caja_id' => $cajaBloqueada->id,
+                'user_id' => auth()->id(),
+                'tipo' => 'EGRESO',
+                'monto' => $data['monto'],
+                'fecha_movimiento' => $data['fecha_movimiento'],
+                'referencia' => $data['referencia'],
+                'descripcion' => $data['descripcion'] ?? null,
+                'form_token' => $data['form_token'] ?? null,
+            ]);
+
+            return true;
+        });
+
+        if ($registrado === null) {
+            return redirect()
+                ->route('cajas.show', $caja)
+                ->with('error', 'La caja ya no esta abierta. No se registro el egreso.');
+        }
 
         return redirect()
             ->route('cajas.show', $caja)
-            ->with('success', 'Egreso de caja registrado correctamente.');
+            ->with('success', $registrado
+                ? 'Egreso de caja registrado correctamente.'
+                : 'Este egreso ya estaba registrado. No se duplico.');
     }
 
     public function createTransferencia(Caja $caja)
@@ -369,8 +399,9 @@ class CajaController extends Controller
 
         $resumen = $this->resumenCaja($caja);
         $disponible = $resumen['disponible'];
+        $formToken = (string) Str::uuid();
 
-        return view('cajas.transferencia', compact('caja', 'disponible', 'resumen'));
+        return view('cajas.transferencia', compact('caja', 'disponible', 'resumen', 'formToken'));
     }
 
     public function storeTransferencia(Request $request, Caja $caja)
@@ -382,31 +413,120 @@ class CajaController extends Controller
             'fecha_movimiento' => 'required|date',
             'monto' => 'required|numeric|min:0.01',
             'descripcion' => 'nullable|string|max:500',
+            'form_token' => 'nullable|string|max:64',
+            'accion' => 'nullable|in:corregir,otra',
+            'reemplaza_id' => 'nullable|integer',
         ]);
 
-        $disponible = $this->efectivoDisponibleParaTransferencia($caja);
+        $resultado = DB::transaction(function () use ($caja, $data) {
+            $cajaBloqueada = Caja::whereKey($caja->id)->lockForUpdate()->first();
 
-        if (round((float) $data['monto'], 2) > round($disponible, 2)) {
-            return back()
-                ->withInput()
-                ->withErrors([
+            if (! $cajaBloqueada || $cajaBloqueada->estado !== 'ABIERTA') {
+                return ['estado' => 'cerrada'];
+            }
+
+            // Mismo formulario enviado mas de una vez: solo cuenta el primero.
+            if ($this->movimientoYaRegistrado($cajaBloqueada, $data['form_token'] ?? null)) {
+                return ['estado' => 'repetida'];
+            }
+
+            $accion = $data['accion'] ?? null;
+
+            // Posible duplicado: hay otra transferencia reciente en esta caja.
+            if (! $accion) {
+                $reciente = MovimientoCaja::with('usuario')
+                    ->where('caja_id', $cajaBloqueada->id)
+                    ->where('tipo', 'TRANSFERENCIA_JEFE')
+                    ->where('es_corte_mensual', false)
+                    ->where('created_at', '>=', now()->subMinutes(self::VENTANA_DUPLICADO_MINUTOS))
+                    ->latest('id')
+                    ->first();
+
+                if ($reciente) {
+                    return ['estado' => 'duplicado', 'reciente' => $reciente];
+                }
+            }
+
+            $reemplazada = false;
+
+            if ($accion === 'corregir') {
+                $anterior = MovimientoCaja::where('caja_id', $cajaBloqueada->id)
+                    ->whereKey((int) ($data['reemplaza_id'] ?? 0))
+                    ->where('tipo', 'TRANSFERENCIA_JEFE')
+                    ->where('es_corte_mensual', false)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $anterior) {
+                    return ['estado' => 'sin_anterior'];
+                }
+
+                $anterior->update([
+                    'anulada_at' => now(),
+                    'anulada_por' => auth()->id(),
+                    'motivo_anulacion' => 'Reemplazada por correccion (nueva referencia ' . $data['referencia'] . ')',
+                ]);
+
+                $reemplazada = true;
+            }
+
+            $disponible = $this->efectivoDisponibleParaTransferencia($cajaBloqueada);
+
+            if (round((float) $data['monto'], 2) > round($disponible, 2)) {
+                throw ValidationException::withMessages([
                     'monto' => 'La transferencia no puede superar el efectivo disponible para enviar al jefe.',
                 ]);
-        }
+            }
 
-        MovimientoCaja::create([
-            'caja_id' => $caja->id,
-            'user_id' => auth()->id(),
-            'tipo' => 'TRANSFERENCIA_JEFE',
-            'monto' => $data['monto'],
-            'fecha_movimiento' => $data['fecha_movimiento'],
-            'referencia' => $data['referencia'],
-            'descripcion' => ($data['descripcion'] ?? null) ?: 'Transferencia a jefe',
-        ]);
+            MovimientoCaja::create([
+                'caja_id' => $cajaBloqueada->id,
+                'user_id' => auth()->id(),
+                'tipo' => 'TRANSFERENCIA_JEFE',
+                'monto' => $data['monto'],
+                'fecha_movimiento' => $data['fecha_movimiento'],
+                'referencia' => $data['referencia'],
+                'descripcion' => ($data['descripcion'] ?? null) ?: 'Transferencia a jefe',
+                'form_token' => $data['form_token'] ?? null,
+            ]);
+
+            return ['estado' => 'ok', 'reemplazada' => $reemplazada];
+        });
+
+        switch ($resultado['estado']) {
+            case 'cerrada':
+                return redirect()
+                    ->route('cajas.index')
+                    ->with('error', 'La caja ya no esta abierta. No se registro la transferencia.');
+
+            case 'repetida':
+                return redirect()
+                    ->route('cajas.index')
+                    ->with('success', 'Esta transferencia ya estaba registrada. No se duplico.');
+
+            case 'duplicado':
+                $reciente = $resultado['reciente'];
+
+                return back()
+                    ->withInput()
+                    ->with('duplicado', [
+                        'id' => $reciente->id,
+                        'monto' => (float) $reciente->monto,
+                        'referencia' => $reciente->referencia,
+                        'usuario' => $reciente->usuario->name ?? '-',
+                        'hace' => max(1, (int) $reciente->created_at->diffInMinutes(now())),
+                    ]);
+
+            case 'sin_anterior':
+                return back()
+                    ->withInput()
+                    ->withErrors(['monto' => 'La transferencia a corregir ya no esta disponible. Revisa el historial e intenta de nuevo.']);
+        }
 
         return redirect()
             ->route('cajas.index')
-            ->with('success', 'Transferencia a jefe registrada correctamente. El disponible de la sucursal fue actualizado.');
+            ->with('success', $resultado['reemplazada']
+                ? 'Transferencia corregida. La anterior quedo anulada y solo cuenta la nueva.'
+                : 'Transferencia a jefe registrada correctamente. El disponible de la sucursal fue actualizado.');
     }
 
     public function editTransferencia(Caja $caja, MovimientoCaja $movimiento)
@@ -783,6 +903,18 @@ class CajaController extends Controller
             403,
             'Tu usuario no tiene permiso para registrar transferencias.'
         );
+    }
+
+    private function movimientoYaRegistrado(Caja $caja, ?string $formToken): bool
+    {
+        if (! $formToken) {
+            return false;
+        }
+
+        return MovimientoCaja::withoutGlobalScope('vigentes')
+            ->where('caja_id', $caja->id)
+            ->where('form_token', $formToken)
+            ->exists();
     }
 
     private function validarTransferenciaEditable(Caja $caja, MovimientoCaja $movimiento): void

@@ -21,6 +21,7 @@ class MovimientoCaja extends Model
         'anulada_at',
         'anulada_por',
         'motivo_anulacion',
+        'form_token',
 
     ];
 

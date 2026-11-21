@@ -88,8 +88,30 @@
                     menos egresos y transferencias ya registradas en esta caja.
                 </div>
 
-                <form method="POST" action="{{ route('cajas.transferencia.store', $caja) }}">
+                @if(session('duplicado'))
+                    @php
+                        $duplicado = session('duplicado');
+                    @endphp
+                    <div class="mb-6 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                        <div class="font-bold mb-1">Posible transferencia duplicada</div>
+                        <p>
+                            Ya hay una transferencia de <strong>Q {{ number_format($duplicado['monto'], 2) }}</strong>
+                            (referencia {{ $duplicado['referencia'] ?? '-' }}) registrada hace
+                            {{ $duplicado['hace'] }} {{ $duplicado['hace'] === 1 ? 'minuto' : 'minutos' }}
+                            por {{ $duplicado['usuario'] }}.
+                        </p>
+                        <p class="mt-1">
+                            <strong>Es una correccion:</strong> la anterior se anula y solo cuenta esta nueva.<br>
+                            <strong>Es otra transferencia distinta:</strong> se registran las dos.
+                        </p>
+                    </div>
+                @endif
+
+                <form method="POST" action="{{ route('cajas.transferencia.store', $caja) }}" data-once>
                     @csrf
+                    <input type="hidden" name="form_token" value="{{ old('form_token', $formToken) }}">
+                    <input type="hidden" name="accion" value="">
+                    <input type="hidden" name="reemplaza_id" value="{{ session('duplicado')['id'] ?? '' }}">
 
                     <div class="mb-4">
                         <label class="block font-medium mb-1">
@@ -162,11 +184,27 @@
                             Cancelar
                         </a>
 
-                        <button type="submit"
-                                class="px-4 py-2 rounded"
-                                style="background-color: #047857; color: white;">
-                            Guardar Transferencia
-                        </button>
+                        @if(session('duplicado'))
+                            <button type="submit"
+                                    onclick="this.form.accion.value = 'corregir'"
+                                    class="px-4 py-2 rounded"
+                                    style="background-color: #b45309; color: white;">
+                                Es una correccion (reemplazar la anterior)
+                            </button>
+
+                            <button type="submit"
+                                    onclick="this.form.accion.value = 'otra'"
+                                    class="px-4 py-2 rounded"
+                                    style="background-color: #047857; color: white;">
+                                Es otra transferencia distinta
+                            </button>
+                        @else
+                            <button type="submit"
+                                    class="px-4 py-2 rounded"
+                                    style="background-color: #047857; color: white;">
+                                Guardar Transferencia
+                            </button>
+                        @endif
                     </div>
                 </form>
 
@@ -174,3 +212,27 @@
         </div>
     </div>
 </x-app-layout>
+
+<script>
+    document.querySelectorAll('form[data-once]').forEach(function (form) {
+        form.addEventListener('submit', function (event) {
+            if (form.dataset.sent === '1') {
+                event.preventDefault();
+                return;
+            }
+
+            form.dataset.sent = '1';
+            form.querySelectorAll('button[type=submit]').forEach(function (button) {
+                button.disabled = true;
+                button.textContent = 'Guardando...';
+            });
+        });
+    });
+
+    window.addEventListener('pageshow', function (event) {
+        if (event.persisted) {
+            window.location.reload();
+        }
+    });
+</script>
+

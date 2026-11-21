@@ -137,6 +137,7 @@ class CajaTransferenciaTest extends TestCase
                 'fecha_movimiento' => now()->format('Y-m-d H:i:s'),
                 'monto' => 151,
                 'descripcion' => 'Transferencia mayor',
+                'accion' => 'otra',
             ]);
 
         $response
