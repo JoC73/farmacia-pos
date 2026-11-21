@@ -126,7 +126,7 @@
 
                                 <tbody>
                                     @forelse($transferencias as $transferencia)
-                                        <tr>
+                                        <tr @class(['bg-gray-50 text-gray-400 line-through' => $transferencia->estaAnulada()])>
                                             <td class="p-2 border-b border-r">{{ $transferencia->caja->sucursal->nombre ?? '-' }}</td>
                                             <td class="p-2 border-b border-r">{{ $transferencia->referencia ?? '-' }}</td>
                                             <td class="p-2 border-b border-r text-right whitespace-nowrap">Q {{ number_format($transferencia->monto, 2) }}</td>
@@ -135,7 +135,9 @@
                                                 {{ ($transferencia->fecha_movimiento ?? $transferencia->created_at)->timezone(config('app.timezone'))->format('d/m/Y H:i') }}
                                             </td>
                                             <td class="p-2 border-b whitespace-nowrap">
-                                                @if($transferencia->caja?->estado === 'ABIERTA' && $transferencia->esTransferenciaEditable())
+                                                @if($transferencia->estaAnulada())
+                                                    <span class="text-red-600 font-bold" style="text-decoration: none; display: inline-block;" title="{{ $transferencia->motivo_anulacion }}">ANULADA</span>
+                                                @elseif($transferencia->caja?->estado === 'ABIERTA' && $transferencia->esTransferenciaEditable())
                                                     <a href="{{ route('cajas.transferencia.edit', [$transferencia->caja, $transferencia]) }}" class="text-blue-600 font-bold">Editar</a>
                                                 @else
                                                     -

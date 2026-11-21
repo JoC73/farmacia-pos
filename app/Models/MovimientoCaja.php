@@ -18,13 +18,28 @@ class MovimientoCaja extends Model
         'referencia',
         'descripcion',
         'es_corte_mensual',
+        'anulada_at',
+        'anulada_por',
+        'motivo_anulacion',
 
     ];
 
     protected $casts = [
         'fecha_movimiento' => 'datetime',
         'es_corte_mensual' => 'boolean',
+        'anulada_at' => 'datetime',
     ];
+
+    /**
+     * Las anuladas quedan fuera de todas las consultas y sumas de caja por
+     * defecto. Para listarlas se usa withoutGlobalScope('vigentes').
+     */
+    protected static function booted(): void
+    {
+        static::addGlobalScope('vigentes', function ($query) {
+            $query->whereNull('movimiento_cajas.anulada_at');
+        });
+    }
 
     public function caja()
     {
@@ -43,6 +58,18 @@ class MovimientoCaja extends Model
 
     public function esTransferenciaEditable(): bool
     {
-        return $this->tipo === 'TRANSFERENCIA_JEFE' && ! $this->es_corte_mensual;
+        return $this->tipo === 'TRANSFERENCIA_JEFE'
+            && ! $this->es_corte_mensual
+            && ! $this->estaAnulada();
+    }
+
+    public function estaAnulada(): bool
+    {
+        return $this->anulada_at !== null;
+    }
+
+    public function anulador()
+    {
+        return $this->belongsTo(User::class, 'anulada_por');
     }
 }

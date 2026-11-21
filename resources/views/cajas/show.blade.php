@@ -35,6 +35,22 @@
                     </div>
                 @endif
 
+                @if(session('error'))
+                    <div class="mb-4 bg-red-100 border border-red-300 text-red-700 p-4 rounded">
+                        {{ session('error') }}
+                    </div>
+                @endif
+
+                @if ($errors->any())
+                    <div class="mb-4 bg-red-100 border border-red-300 text-red-700 p-4 rounded">
+                        <ul class="list-disc list-inside">
+                            @foreach ($errors->all() as $error)
+                                <li>{{ $error }}</li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endif
+
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
                     <div>
                         <strong>Usuario:</strong><br>
@@ -118,12 +134,15 @@
 
                         <tbody>
                             @forelse($caja->movimientos as $movimiento)
-                                <tr>
-                                    <td class="p-2 border">{{ $movimiento->tipo }}</td>
+                                <tr @class(['bg-gray-50 text-gray-400 line-through' => $movimiento->estaAnulada()])>
+                                    <td class="p-2 border">{{ $movimiento->tipo }}@if($movimiento->estaAnulada()) <span class="text-red-600 font-bold" style="text-decoration: none; display: inline-block;">ANULADA</span>@endif</td>
                                     <td class="p-2 border">Q {{ number_format($movimiento->monto, 2) }}</td>
                                     <td class="p-2 border">{{ $movimiento->referencia ?? '-' }}</td>
                                     <td class="p-2 border">
                                         {{ $movimiento->descripcion ?? '-' }}
+                                        @if($movimiento->estaAnulada())
+                                            <div class="text-xs text-red-700" style="text-decoration: none;">Anulada por {{ $movimiento->anulador->name ?? '-' }}: {{ $movimiento->motivo_anulacion }}</div>
+                                        @endif
                                         @if($movimiento->ediciones->isNotEmpty())
                                             <div class="text-xs text-amber-700">Editada {{ $movimiento->ediciones->count() }} {{ $movimiento->ediciones->count() === 1 ? 'vez' : 'veces' }}</div>
                                         @endif
@@ -137,6 +156,22 @@
                                         <td class="p-2 border print:hidden">
                                             @if($movimiento->esTransferenciaEditable())
                                                 <a href="{{ route('cajas.transferencia.edit', [$caja, $movimiento]) }}" class="text-blue-600 font-bold">Editar</a>
+
+                                                <details class="mt-1">
+                                                    <summary class="cursor-pointer text-red-600 font-bold">Anular</summary>
+                                                    <form method="POST" action="{{ route('cajas.transferencia.anular', [$caja, $movimiento]) }}" class="mt-1 flex flex-col gap-1">
+                                                        @csrf
+                                                        <input type="text" name="motivo_anulacion" required minlength="5" maxlength="500"
+                                                               placeholder="Motivo (minimo 5 caracteres)"
+                                                               class="border-gray-300 rounded text-xs">
+                                                        <button type="submit"
+                                                                onclick="return confirm('¿Anular esta transferencia? El efectivo volvera al disponible de la caja.')"
+                                                                class="px-2 py-1 rounded text-xs"
+                                                                style="background-color: #b91c1c; color: white;">
+                                                            Confirmar anulacion
+                                                        </button>
+                                                    </form>
+                                                </details>
                                             @else
                                                 -
                                             @endif

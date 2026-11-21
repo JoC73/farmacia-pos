@@ -289,6 +289,10 @@ Route::put('/cajas/{caja}/transferencias/{movimiento}', [CajaController::class, 
     ->name('cajas.transferencia.update')
     ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
 
+Route::post('/cajas/{caja}/transferencias/{movimiento}/anular', [CajaController::class, 'anularTransferencia'])
+    ->name('cajas.transferencia.anular')
+    ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');
+
 Route::get('/cajas/{caja}', [CajaController::class, 'show'])
     ->name('cajas.show')
     ->middleware('permission:caja.abrir|ventas.crear|caja.ver_cierres');

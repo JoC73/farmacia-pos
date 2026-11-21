@@ -66,7 +66,9 @@ class CajaController extends Controller
                 ->whereYear('fecha_movimiento', now()->year)
                 ->sum('monto');
 
-            $transferencias = $transferenciasQuery
+            $transferencias = (clone $transferenciasQuery)
+                ->withoutGlobalScope('vigentes')
+                ->with('anulador')
                 ->latest('fecha_movimiento')
                 ->latest()
                 ->limit(15)
@@ -399,7 +401,7 @@ class CajaController extends Controller
             'monto' => $data['monto'],
             'fecha_movimiento' => $data['fecha_movimiento'],
             'referencia' => $data['referencia'],
-            'descripcion' => $data['descripcion'] ?: 'Transferencia a jefe',
+            'descripcion' => ($data['descripcion'] ?? null) ?: 'Transferencia a jefe',
         ]);
 
         return redirect()
@@ -497,6 +499,48 @@ class CajaController extends Controller
         return redirect()
             ->route('cajas.show', $caja)
             ->with('success', 'Transferencia actualizada correctamente. El cambio quedo en el historial.');
+    }
+
+    public function anularTransferencia(Request $request, Caja $caja, MovimientoCaja $movimiento)
+    {
+        $this->validarTransferenciaEditable($caja, $movimiento);
+
+        $data = $request->validate([
+            'motivo_anulacion' => 'required|string|min:5|max:500',
+        ]);
+
+        $error = null;
+
+        DB::transaction(function () use ($caja, $movimiento, $data, &$error) {
+            $cajaBloqueada = Caja::whereKey($caja->id)->lockForUpdate()->first();
+            $movimientoActual = MovimientoCaja::whereKey($movimiento->id)->lockForUpdate()->first();
+
+            if (! $cajaBloqueada || $cajaBloqueada->estado !== 'ABIERTA') {
+                $error = 'Solo se pueden anular transferencias de una caja abierta.';
+                return;
+            }
+
+            if (! $movimientoActual || ! $movimientoActual->esTransferenciaEditable() || (int) $movimientoActual->caja_id !== (int) $cajaBloqueada->id) {
+                $error = 'Esta transferencia no se puede anular.';
+                return;
+            }
+
+            $movimientoActual->update([
+                'anulada_at' => now(),
+                'anulada_por' => auth()->id(),
+                'motivo_anulacion' => $data['motivo_anulacion'],
+            ]);
+        });
+
+        if ($error) {
+            return redirect()
+                ->route('cajas.show', $caja)
+                ->with('error', $error);
+        }
+
+        return redirect()
+            ->route('cajas.show', $caja)
+            ->with('success', 'Transferencia anulada. El efectivo volvio al disponible de la caja.');
     }
 
     public function createCorteMensual()
@@ -662,7 +706,7 @@ class CajaController extends Controller
         $caja->load([
             'usuario',
             'sucursal',
-            'movimientos' => fn ($query) => $query->latest('fecha_movimiento')->latest(),
+            'movimientos' => fn ($query) => $query->withoutGlobalScope('vigentes')->latest('fecha_movimiento')->latest(),
             'movimientos.usuario',
             'movimientos.ediciones',
         ]);
