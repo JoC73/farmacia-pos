@@ -23,6 +23,13 @@
                     </a>
                 @endif
 
+                @if($canCreateProducts)
+                    <a href="{{ route('productos.desactivados') }}"
+                       class="px-4 py-2 bg-red-700 text-white rounded">
+                        Productos desactivados
+                    </a>
+                @endif
+
                 @can('categorias.ver')
                     <a href="{{ route('categorias.index') }}"
                        class="px-4 py-2 bg-gray-600 text-white rounded">

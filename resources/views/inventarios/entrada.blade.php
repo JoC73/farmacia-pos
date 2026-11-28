@@ -39,6 +39,7 @@
                             </label>
 
                             <select name="sucursal_id"
+                                    id="sucursal-destino"
                                     class="w-full border-gray-300 rounded"
                                     required>
                                 <option value="">
@@ -46,7 +47,7 @@
                                 </option>
 
                                 @foreach ($sucursales as $sucursal)
-                                    <option value="{{ $sucursal->id }}">
+                                    <option value="{{ $sucursal->id }}" @selected((int) $sucursalPropia === $sucursal->id)>
                                         {{ $sucursal->nombre }}
                                     </option>
                                 @endforeach
@@ -137,7 +138,8 @@
     <script>
         let carrito = [];
 
-        const productosIniciales = {{ Illuminate\Support\Js::from($productos) }};
+        let productosIniciales = {{ Illuminate\Support\Js::from($productos) }};
+        const sucursalDestino = document.getElementById('sucursal-destino');
         const buscarProductosUrl = '{{ route('inventarios.entrada.productos.buscar') }}';
         const buscarInput = document.getElementById('buscar-producto');
         const estadoBusquedaProducto = document.getElementById('estado-busqueda-producto');
@@ -149,6 +151,23 @@
         let searchController;
 
         renderProductos(productosIniciales);
+
+        // Cada sucursal tiene sus propios productos: al cambiarla se vacia la lista.
+        sucursalDestino.addEventListener('change', async function () {
+            searchController?.abort();
+            carrito = [];
+            renderCarrito();
+            buscarInput.value = '';
+            productosIniciales = [];
+            renderProductos(productosIniciales);
+
+            if (sucursalDestino.value) {
+                await buscarProductos('');
+                productosIniciales = ultimosProductos;
+            }
+        });
+
+        let ultimosProductos = [];
 
         buscarInput.addEventListener('input', function () {
             const texto = this.value.trim();
@@ -191,6 +210,7 @@
             try {
                 const url = new URL(buscarProductosUrl, window.location.origin);
                 url.searchParams.set('q', texto);
+                url.searchParams.set('sucursal_id', sucursalDestino.value);
 
                 const response = await fetch(url, {
                     headers: {
@@ -204,7 +224,8 @@
                     throw new Error('No se pudo buscar productos.');
                 }
 
-                renderProductos(await response.json());
+                ultimosProductos = await response.json();
+                renderProductos(ultimosProductos);
                 setSearchStatus('');
             } catch (error) {
                 if (error.name !== 'AbortError') {

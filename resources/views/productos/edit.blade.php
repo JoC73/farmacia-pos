@@ -14,6 +14,23 @@
                     @csrf
                     @method('PUT')
 
+                    @if ($errors->any())
+                        @error('confirmo_mismo_producto')
+                            <p class="mb-2 font-bold text-red-700">No se guardo: revisa el aviso junto al boton "Actualizar Producto".</p>
+                        @enderror
+                        <div class="mb-4 rounded border border-red-300 bg-red-100 p-4 text-sm text-red-700">
+                            <ul class="list-disc list-inside">
+                                @foreach ($errors->all() as $error)
+                                    <li>{{ $error }}</li>
+                                @endforeach
+                            </ul>
+                        </div>
+                    @endif
+
+                    <p class="mb-4 text-sm text-gray-600">
+                        Los datos de este formulario son los del <strong>catalogo comun</strong>. Los de cada sucursal aparecen mas abajo.
+                    </p>
+
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
 
                         <div>
@@ -88,8 +105,35 @@
                             Aplicar cambios en sucursales
                         </h3>
                         <p class="mt-1 text-sm text-blue-900">
-                            Los precios que ve cada sucursal pueden venir del Excel. Si deseas que este cambio global se refleje en las sucursales, elige una opcion de aplicacion.
+                            Cada sucursal tiene sus propios datos. Solo cambian si eliges aplicarlos y marcas los campos.
                         </p>
+
+                        <div class="mt-3 overflow-x-auto rounded border bg-white">
+                            <table class="w-full min-w-[560px] text-sm">
+                                <thead>
+                                    <tr class="bg-gray-100 text-left">
+                                        <th class="p-2">Sucursal (datos actuales)</th>
+                                        <th class="p-2">Nombre</th>
+                                        <th class="p-2 text-right">Costo</th>
+                                        <th class="p-2 text-right">Precio</th>
+                                        <th class="p-2">Vence</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($inventariosPorSucursal as $inventarioActual)
+                                        <tr class="border-t">
+                                            <td class="p-2">{{ $inventarioActual->sucursal->nombre ?? '-' }}</td>
+                                            <td class="p-2">{{ $inventarioActual->nombre_mostrado }}</td>
+                                            <td class="p-2 text-right whitespace-nowrap">Q {{ number_format($inventarioActual->costo_mostrado, 2) }}</td>
+                                            <td class="p-2 text-right whitespace-nowrap">Q {{ number_format($inventarioActual->precio_venta_mostrado, 2) }}</td>
+                                            <td class="p-2">{{ optional($inventarioActual->fecha_vencimiento)->format('d/m/Y') ?? 'Sin fecha' }}</td>
+                                        </tr>
+                                    @empty
+                                        <tr><td colspan="5" class="p-3 text-center text-gray-500">Ninguna sucursal tiene este producto activo.</td></tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
 
                         @php
                             $syncMode = old('aplicar_en_sucursales', 'catalogo');
@@ -105,7 +149,7 @@
                                        @checked($syncMode === 'catalogo')>
                                 <span>
                                     <span class="block font-semibold">Solo catalogo</span>
-                                    <span class="text-sm text-gray-600">No toca precios ni datos locales de sucursales.</span>
+                                    <span class="text-sm text-gray-600">Cambia el catalogo. Ninguna sucursal cambia.</span>
                                 </span>
                             </label>
 
@@ -117,7 +161,7 @@
                                        @checked($syncMode === 'todas')>
                                 <span>
                                     <span class="block font-semibold">Todas las sucursales</span>
-                                    <span class="text-sm text-gray-600">Actualiza inventarios activos donde el producto ya existe.</span>
+                                    <span class="text-sm text-gray-600">Cambia el catalogo y los campos marcados en cada sucursal donde esta activo.</span>
                                 </span>
                             </label>
 
@@ -129,9 +173,45 @@
                                        @checked($syncMode === 'seleccionadas')>
                                 <span>
                                     <span class="block font-semibold">Elegir sucursales</span>
-                                    <span class="text-sm text-gray-600">Replica solo en las sucursales marcadas.</span>
+                                    <span class="text-sm text-gray-600">Cambia solo las sucursales marcadas. No cambia el catalogo, el codigo ni las demas sucursales.</span>
                                 </span>
                             </label>
+                        </div>
+
+                        <div class="mt-4 rounded border bg-white p-3">
+                            <div class="mb-2 text-sm font-semibold text-gray-700">
+                                Campos a aplicar en las sucursales
+                            </div>
+
+                            @php
+                                $etiquetasCampos = [
+                                    'nombre' => 'Nombre',
+                                    'categoria' => 'Categoria',
+                                    'laboratorio' => 'Laboratorio',
+                                    'costo' => 'Costo',
+                                    'precio_venta' => 'Precio de venta',
+                                    'stock_minimo' => 'Stock minimo',
+                                    'descripcion' => 'Descripcion',
+                                    'fecha_vencimiento' => 'Fecha de vencimiento',
+                                ];
+                            @endphp
+
+                            <div class="grid grid-cols-2 gap-2 md:grid-cols-4">
+                                @foreach($etiquetasCampos as $campo => $etiqueta)
+                                    <label class="inline-flex items-center gap-2 text-sm">
+                                        <input type="checkbox"
+                                               name="campos[]"
+                                               value="{{ $campo }}"
+                                               data-campo="{{ $campo }}"
+                                               @checked(in_array($campo, old('campos', []), true))>
+                                        <span>{{ $etiqueta }}</span>
+                                    </label>
+                                @endforeach
+                            </div>
+
+                            <p class="mt-2 text-xs text-gray-500">
+                                Se marcan solos al modificar un campo. Solo se copia lo marcado.
+                            </p>
                         </div>
 
                         <div class="mt-4 rounded border bg-white p-3">
@@ -158,10 +238,17 @@
                     </div>
 
                     <div class="mt-4">
-                        <label class="inline-flex items-center">
-                            <input type="checkbox" name="estado" value="1" {{ $producto->estado ? 'checked' : '' }}>
-                            <span class="ml-2">Producto activo</span>
-                        </label>
+                    @error('confirmo_mismo_producto')
+                        <div class="mb-4 rounded border-2 border-red-400 bg-red-50 p-4 text-sm text-red-800">
+                            <div class="font-bold mb-1">Verifica que sea el mismo producto</div>
+                            <p>{{ $message }}</p>
+                            <label class="mt-3 flex items-start gap-2 font-semibold">
+                                <input type="checkbox" name="confirmo_mismo_producto" value="1" class="mt-1">
+                                <span>Revise los nombres y confirmo que es el mismo producto.</span>
+                            </label>
+                        </div>
+                    @enderror
+
                     </div>
 
                     <div class="flex justify-between mt-6">
@@ -180,4 +267,33 @@
 
         </div>
     </div>
+    <script>
+        (function () {
+            const inputs = {
+                nombre: 'nombre',
+                categoria_id: 'categoria',
+                laboratorio: 'laboratorio',
+                costo: 'costo',
+                precio_venta: 'precio_venta',
+                stock_minimo: 'stock_minimo',
+                descripcion: 'descripcion',
+                fecha_vencimiento: 'fecha_vencimiento',
+            };
+
+            Object.entries(inputs).forEach(function ([name, campo]) {
+                const input = document.querySelector('[name="' + name + '"]');
+                const check = document.querySelector('[data-campo="' + campo + '"]');
+
+                if (!input || !check) {
+                    return;
+                }
+
+                ['input', 'change'].forEach(function (evento) {
+                    input.addEventListener(evento, function () {
+                        check.checked = true;
+                    });
+                });
+            });
+        })();
+    </script>
 </x-app-layout>

@@ -141,7 +141,7 @@
 
                                         <td class="p-2 border">
 
-                                            {{ $item->producto?->nombre ?? 'Producto eliminado' }}
+                                            {{ $item->nombre }}
 
                                         </td>
 

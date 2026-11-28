@@ -201,7 +201,7 @@ class VentaController extends Controller
         $request->validate([
             'cliente_id' => 'nullable|exists:clientes,id',
             'productos' => 'required|array|min:1',
-            'productos.*.producto_id' => 'required|exists:productos,id',
+            'productos.*.producto_id' => 'required|distinct|exists:productos,id',
             'productos.*.cantidad' => 'required|integer|min:1',
         ]);
 
@@ -251,6 +251,25 @@ if (!$user->sucursal_id) {
             $subtotalGeneral = 0;
             $productosProcesados = [];
 
+            // Mismo orden de bloqueo que la anulacion (caja y luego inventario)
+            // para que las operaciones simultaneas esperen en vez de chocar.
+            $caja = Caja::whereKey($caja->id)->lockForUpdate()->first();
+
+            if (! $caja || $caja->estado !== 'ABIERTA') {
+                throw ValidationException::withMessages([
+                    'caja' => 'La caja se cerro mientras se registraba la venta. Abre una caja e intenta de nuevo.',
+                ]);
+            }
+
+            // Las existencias quedan bloqueadas hasta terminar la venta.
+            $inventarios = Inventario::where('sucursal_id', $user->sucursal_id)
+                ->where('activo', true)
+                ->whereIn('producto_id', collect($request->productos)->pluck('producto_id'))
+                ->orderBy('producto_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('producto_id');
+
             /*
             |--------------------------------------------------------------------------
             | VALIDAR STOCK Y CALCULAR
@@ -259,10 +278,7 @@ if (!$user->sucursal_id) {
 
             foreach ($request->productos as $item) {
 
-                $inventario = Inventario::where('producto_id', $item['producto_id'])
-                    ->where('sucursal_id', $user->sucursal_id)
-                    ->where('activo', true)
-                    ->first();
+                $inventario = $inventarios->get((int) $item['producto_id']);
 
                 if (!$inventario) {
                     abort(400, 'No existe inventario para un producto.');
@@ -303,7 +319,7 @@ if ($inventario->existencia < $item['cantidad']) {
                 'sucursal_id' => $user->sucursal_id,
                 'user_id' => $user->id,
                 'cliente_id' => $request->cliente_id,
-                'numero_factura' => 'FAC-' . time(),
+                'numero_factura' => Venta::siguienteNumeroFactura((int) $user->sucursal_id),
                 'subtotal' => $subtotalGeneral,
                 'descuento' => 0,
                 'total' => $subtotalGeneral,

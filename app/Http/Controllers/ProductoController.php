@@ -7,12 +7,26 @@ use App\Models\Categoria;
 use App\Models\Inventario;
 use App\Models\MovimientoInventario;
 use App\Models\Sucursal;
+use App\Support\CodigoCompartido;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ProductoController extends Controller
 {
+    /** Campo del formulario => columna propia de cada sucursal. */
+    public const CAMPOS_REPLICABLES = [
+        'nombre' => 'nombre_local',
+        'categoria' => 'categoria_local',
+        'laboratorio' => 'laboratorio_local',
+        'costo' => 'costo_local',
+        'precio_venta' => 'precio_venta_local',
+        'stock_minimo' => 'stock_minimo_local',
+        'descripcion' => 'descripcion_local',
+        'fecha_vencimiento' => 'fecha_vencimiento',
+    ];
+
     public function index(Request $request)
     {
         $sucursalId = auth()->user()->visibleSucursalId();
@@ -127,7 +141,7 @@ class ProductoController extends Controller
 
             'categoria_id' => 'nullable|exists:categorias,id',
 
-            'codigo_barra' => 'required|string|max:120|unique:productos,codigo_barra',
+            'codigo_barra' => 'required|string|max:120',
 
             'nombre' => 'required|string|max:200',
 
@@ -154,46 +168,94 @@ class ProductoController extends Controller
         $data = $request->validate($rules);
         $sucursal = $this->targetSucursalForCreation($request);
 
-        DB::transaction(function () use ($data, $sucursal) {
-            $producto = Producto::create([
+        $confirmado = $request->boolean('confirmo_mismo_producto');
 
-                'categoria_id' => $data['categoria_id'] ?? null,
+        $asignadoAExistente = DB::transaction(function () use ($data, $sucursal, $confirmado) {
+            // Un alta a la vez por sucursal, para que no se cuelen dos iguales.
+            Sucursal::whereKey($sucursal->id)->lockForUpdate()->first();
 
-                'codigo_barra' => $data['codigo_barra'],
+            $producto = Producto::where('codigo_barra', $data['codigo_barra'])
+                ->lockForUpdate()
+                ->first();
 
-                'nombre' => $data['nombre'],
+            $existente = (bool) $producto;
 
-                'laboratorio' => $data['laboratorio'] ?? null,
+            $mismoCodigoAqui = $existente && Inventario::where('producto_id', $producto->id)
+                ->where('sucursal_id', $sucursal->id)
+                ->exists();
 
-                'costo' => $data['costo'],
+            if (! $mismoCodigoAqui) {
+                $duplicado = CodigoCompartido::duplicadoEnSucursal(
+                    (int) $sucursal->id,
+                    $data['nombre'],
+                    $data['laboratorio'] ?? null,
+                    $producto?->id
+                );
 
-                'precio_venta' => $data['precio_venta'],
+                if ($duplicado) {
+                    throw ValidationException::withMessages([
+                        'duplicado' => CodigoCompartido::mensajeDuplicado($duplicado, $sucursal->nombre),
+                    ]);
+                }
+            }
 
-                'stock_minimo' => $data['stock_minimo'],
+            if ($existente) {
+                $actual = Inventario::where('producto_id', $producto->id)
+                    ->where('sucursal_id', $sucursal->id)
+                    ->first();
 
-                'fecha_vencimiento' => $data['fecha_vencimiento'] ?? null,
+                if ($actual) {
+                    throw ValidationException::withMessages([
+                        'codigo_barra' => $actual->activo && $producto->estado
+                            ? 'Este codigo ya existe en ' . $sucursal->nombre . '.'
+                            : 'Este codigo esta desactivado en ' . $sucursal->nombre . '. Reactivalo desde Productos desactivados.',
+                    ]);
+                }
 
-                'descripcion' => $data['descripcion'] ?? null,
+                $conflicto = CodigoCompartido::conflictoAlAsignar($producto, $data['nombre']);
 
-                'estado' => true,
+                if ($conflicto && ! $confirmado) {
+                    throw ValidationException::withMessages([
+                        'confirmo_mismo_producto' => 'El codigo ' . $data['codigo_barra'] . ' ya esta registrado con otro nombre (' . $conflicto . '). Si es un producto distinto, usa otro codigo. Si es el mismo producto, marca la casilla de confirmacion y guarda de nuevo.',
+                    ]);
+                }
 
-            ]);
+                $producto->restaurarEnCatalogo();
+            } else {
+                $producto = Producto::create([
+                    'categoria_id' => $data['categoria_id'] ?? null,
+                    'codigo_barra' => $data['codigo_barra'],
+                    'nombre' => $data['nombre'],
+                    'laboratorio' => $data['laboratorio'] ?? null,
+                    'costo' => $data['costo'],
+                    'precio_venta' => $data['precio_venta'],
+                    'stock_minimo' => $data['stock_minimo'],
+                    'fecha_vencimiento' => $data['fecha_vencimiento'] ?? null,
+                    'descripcion' => $data['descripcion'] ?? null,
+                    'estado' => true,
+                ]);
+            }
 
             $existenciaInicial = (int) ($data['existencia_inicial'] ?? 0);
 
-            Inventario::create([
+            $inventario = Inventario::create([
                 'producto_id' => $producto->id,
                 'sucursal_id' => $sucursal->id,
                 'nombre_local' => $data['nombre'],
-                'categoria_local' => optional($producto->categoria)->nombre,
-                'laboratorio_local' => $data['laboratorio'] ?? null,
                 'costo_local' => $data['costo'],
                 'precio_venta_local' => $data['precio_venta'],
                 'stock_minimo_local' => $data['stock_minimo'],
-                'descripcion_local' => $data['descripcion'] ?? null,
                 'activo' => true,
                 'existencia' => $existenciaInicial,
                 'fecha_vencimiento' => $data['fecha_vencimiento'] ?? null,
+            ]);
+
+            // Exactamente lo que se escribio: un texto vacio no hereda datos
+            // que otra sucursal haya puesto en el catalogo.
+            $inventario->update([
+                'categoria_local' => (string) Categoria::find($data['categoria_id'] ?? null)?->nombre,
+                'laboratorio_local' => (string) ($data['laboratorio'] ?? ''),
+                'descripcion_local' => (string) ($data['descripcion'] ?? ''),
             ]);
 
             if ($existenciaInicial > 0) {
@@ -209,11 +271,17 @@ class ProductoController extends Controller
                     'observacion' => 'Producto creado y asignado a sucursal',
                 ]);
             }
+
+            return $existente;
         });
+
+        $this->refreshSearchCaches([(int) $sucursal->id]);
 
         return redirect()
             ->route('productos.index')
-            ->with('success', 'Producto creado y asignado a '.$sucursal->nombre.'.');
+            ->with('success', $asignadoAExistente
+                ? 'El codigo ya existia: se asigno a ' . $sucursal->nombre . ' con sus propios datos. Las demas sucursales no cambiaron.'
+                : 'Producto creado y asignado a ' . $sucursal->nombre . '.');
     }
 
     public function show(Producto $producto)
@@ -241,10 +309,17 @@ class ProductoController extends Controller
             ->orderBy('nombre')
             ->get();
 
+        $inventariosPorSucursal = Inventario::with(['sucursal', 'producto'])
+            ->where('producto_id', $producto->id)
+            ->where('activo', true)
+            ->orderBy('sucursal_id')
+            ->get();
+
         return view('productos.edit', compact(
             'producto',
             'categorias',
-            'sucursales'
+            'sucursales',
+            'inventariosPorSucursal'
         ));
     }
 
@@ -274,44 +349,42 @@ class ProductoController extends Controller
 
             'descripcion' => 'nullable|string',
 
-            'estado' => 'nullable|boolean',
-
             'aplicar_en_sucursales' => 'required|in:catalogo,todas,seleccionadas',
 
             'sucursal_ids' => 'required_if:aplicar_en_sucursales,seleccionadas|array',
 
             'sucursal_ids.*' => 'integer|exists:sucursales,id',
 
+            'campos' => 'required_unless:aplicar_en_sucursales,catalogo|array',
+
+            'campos.*' => 'in:' . implode(',', array_keys(self::CAMPOS_REPLICABLES)),
+
+        ], [
+            'campos.required_unless' => 'Marca al menos un campo para aplicar en las sucursales.',
+            'sucursal_ids.required_if' => 'Marca al menos una sucursal.',
         ]);
 
         $affectedSucursalIds = [];
 
         DB::transaction(function () use ($request, $producto, &$affectedSucursalIds) {
-            $producto->update([
-
+            $datos = [
                 'categoria_id' => $request->categoria_id,
-
                 'codigo_barra' => $request->codigo_barra,
-
                 'nombre' => $request->nombre,
-
                 'laboratorio' => $request->laboratorio,
-
                 'costo' => $request->costo,
-
                 'precio_venta' => $request->precio_venta,
-
                 'stock_minimo' => $request->stock_minimo,
-
                 'fecha_vencimiento' => $request->fecha_vencimiento,
-
                 'descripcion' => $request->descripcion,
+            ];
 
-                'estado' => $request->has('estado'),
+            // "Elegir sucursales" no toca el catalogo comun.
+            if ($request->input('aplicar_en_sucursales') !== 'seleccionadas') {
+                $producto->update($datos);
+            }
 
-            ]);
-
-            $affectedSucursalIds = $this->syncLocalInventoriesFromProduct($request, $producto);
+            $affectedSucursalIds = $this->syncLocalInventoriesFromProduct($request, $producto, $datos);
         });
 
         $this->refreshSearchCaches($affectedSucursalIds);
@@ -319,24 +392,6 @@ class ProductoController extends Controller
         return redirect()
             ->route('productos.index')
             ->with('success', $this->productUpdateMessage($request));
-    }
-
-    public function destroy(Producto $producto)
-    {
-        $this->authorizeGlobalProductManagement();
-
-        $producto->update([
-            'estado' => false,
-        ]);
-
-        return redirect()
-            ->route('productos.index')
-            ->with('success', 'Producto desactivado correctamente.');
-    }
-
-    private function authorizeGlobalProductManagement(): void
-    {
-        abort_unless($this->canManageGlobalProducts(), 403);
     }
 
     private function authorizeProductCreation(): void
@@ -417,60 +472,91 @@ class ProductoController extends Controller
         return in_array($perPage, [25, 50, 100, 200], true) ? $perPage : 50;
     }
 
-    private function syncLocalInventoriesFromProduct(Request $request, Producto $producto): array
+    private function syncLocalInventoriesFromProduct(Request $request, Producto $producto, array $datos): array
     {
         $mode = $request->input('aplicar_en_sucursales', 'catalogo');
 
         if ($mode === 'catalogo') {
-            return Inventario::where('producto_id', $producto->id)
-                ->where('activo', true)
-                ->pluck('sucursal_id')
-                ->map(fn ($id) => (int) $id)
-                ->unique()
-                ->values()
-                ->all();
+            return [];
         }
 
         $query = Inventario::where('producto_id', $producto->id)
             ->where('activo', true);
 
         if ($mode === 'seleccionadas') {
-            $sucursalIds = collect($request->input('sucursal_ids', []))
-                ->map(fn ($id) => (int) $id)
-                ->unique()
-                ->values()
-                ->all();
-
-            if (empty($sucursalIds)) {
-                return [];
-            }
-
-            $query->whereIn('sucursal_id', $sucursalIds);
+            $query->whereIn(
+                'sucursal_id',
+                collect($request->input('sucursal_ids', []))->map(fn ($id) => (int) $id)->unique()->all()
+            );
         }
 
-        $affectedSucursalIds = (clone $query)
+        $inventarios = $query->lockForUpdate()->get();
+
+        if ($inventarios->count() > 1 && ! $request->boolean('confirmo_mismo_producto')) {
+            $inventarios->load(['sucursal', 'producto']);
+
+            if (CodigoCompartido::nombresDifieren($inventarios)) {
+                // La excepcion revierte tambien el cambio del catalogo.
+                throw ValidationException::withMessages([
+                    'confirmo_mismo_producto' => 'Este codigo tiene nombres distintos entre las sucursales que vas a cambiar (' . CodigoCompartido::describir($inventarios) . '). No se guardo nada. Si son productos distintos, cambia una sola sucursal a la vez. Si es el mismo producto, marca la casilla de confirmacion y guarda de nuevo.',
+                ]);
+            }
+        }
+
+        if (in_array('nombre', $request->input('campos', []), true)) {
+            $this->impedirDuplicadoAlRenombrar($request, $inventarios, $datos);
+        }
+
+        $valores = [];
+
+        foreach ($request->input('campos', []) as $campo) {
+            $columna = self::CAMPOS_REPLICABLES[$campo];
+
+            $valores[$columna] = match ($campo) {
+                'categoria' => (string) Categoria::find($datos['categoria_id'])?->nombre,
+                'laboratorio', 'descripcion' => (string) $datos[$campo],
+                default => $datos[$campo],
+            };
+        }
+
+        foreach ($inventarios as $inventario) {
+            $inventario->update($valores);
+        }
+
+        return $inventarios
             ->pluck('sucursal_id')
             ->map(fn ($id) => (int) $id)
             ->unique()
             ->values()
             ->all();
+    }
 
-        if (empty($affectedSucursalIds)) {
-            return [];
+    private function impedirDuplicadoAlRenombrar(Request $request, $inventarios, array $datos): void
+    {
+        $inventarios->load(['sucursal', 'producto']);
+
+        Sucursal::whereIn('id', $inventarios->pluck('sucursal_id'))->orderBy('id')->lockForUpdate()->get();
+
+        foreach ($inventarios as $inventario) {
+            if (CodigoCompartido::clave($inventario->nombre_mostrado) === CodigoCompartido::clave($datos['nombre'])) {
+                continue;
+            }
+
+            $duplicado = CodigoCompartido::duplicadoEnSucursal(
+                (int) $inventario->sucursal_id,
+                (string) $datos['nombre'],
+                in_array('laboratorio', $request->input('campos', []), true)
+                    ? $datos['laboratorio']
+                    : $inventario->laboratorio_local,
+                (int) $inventario->producto_id
+            );
+
+            if ($duplicado) {
+                throw ValidationException::withMessages([
+                    'duplicado' => CodigoCompartido::mensajeDuplicado($duplicado, $inventario->sucursal->nombre ?? 'la sucursal') . ' No se guardo ningun cambio.',
+                ]);
+            }
         }
-
-        $query->update([
-            'nombre_local' => $producto->nombre,
-            'categoria_local' => $producto->categoria?->nombre,
-            'laboratorio_local' => $producto->laboratorio,
-            'costo_local' => $producto->costo,
-            'precio_venta_local' => $producto->precio_venta,
-            'stock_minimo_local' => $producto->stock_minimo,
-            'descripcion_local' => $producto->descripcion,
-            'fecha_vencimiento' => $producto->fecha_vencimiento,
-        ]);
-
-        return $affectedSucursalIds;
     }
 
     private function refreshSearchCaches(array $sucursalIds): void
@@ -486,9 +572,9 @@ class ProductoController extends Controller
     private function productUpdateMessage(Request $request): string
     {
         return match ($request->input('aplicar_en_sucursales')) {
-            'todas' => 'Producto actualizado y replicado en las sucursales donde ya existía.',
-            'seleccionadas' => 'Producto actualizado y replicado en las sucursales seleccionadas donde ya existía.',
-            default => 'Producto actualizado solo en catálogo global.',
+            'todas' => 'Catálogo actualizado y campos marcados aplicados en las sucursales donde el producto está activo.',
+            'seleccionadas' => 'Campos marcados aplicados solo en las sucursales seleccionadas. El catálogo no cambió.',
+            default => 'Producto actualizado solo en catálogo global. Ninguna sucursal cambió.',
         };
     }
 }

@@ -7,8 +7,10 @@ use App\Models\Compra;
 use App\Models\DetalleVenta;
 use App\Models\Inventario;
 use App\Models\MovimientoCaja;
+use App\Models\Producto;
 use App\Models\Sucursal;
 use App\Models\Venta;
+use App\Support\CodigoCompartido;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -71,19 +73,7 @@ class DashboardController extends Controller
             ->orderBy('inventarios.fecha_vencimiento')
             ->get();
 
-        $topProductos = DetalleVenta::select(
-                'producto_id',
-                DB::raw('SUM(cantidad) as total_vendido'),
-                DB::raw('SUM(subtotal) as total_generado')
-            )
-            ->with('producto')
-            ->whereHas('venta', fn ($query) => $query
-                ->where('estado', 'FINALIZADA')
-                ->when($sucursalId, fn ($ventaQuery) => $ventaQuery->where('sucursal_id', $sucursalId)))
-            ->groupBy('producto_id')
-            ->orderByDesc('total_vendido')
-            ->limit(5)
-            ->get();
+        $topProductos = $this->productosMasVendidos($sucursalId);
 
         return view('dashboard', compact(
             'ventasHoy',
@@ -97,6 +87,52 @@ class DashboardController extends Controller
             'topProductos',
             'scopeLabel'
         ));
+    }
+
+    /**
+     * Se agrupa por codigo Y por el nombre que usa cada sucursal: el mismo
+     * producto se suma entre sucursales, pero dos productos distintos que
+     * comparten codigo aparecen separados.
+     */
+    private function productosMasVendidos(?int $sucursalId)
+    {
+        $porSucursal = DetalleVenta::query()
+            ->join('ventas', 'ventas.id', '=', 'detalle_ventas.venta_id')
+            ->where('ventas.estado', 'FINALIZADA')
+            ->when($sucursalId, fn ($query) => $query->where('ventas.sucursal_id', $sucursalId))
+            ->groupBy('detalle_ventas.producto_id', 'ventas.sucursal_id')
+            ->toBase()
+            ->get([
+                'detalle_ventas.producto_id',
+                'ventas.sucursal_id',
+                DB::raw('SUM(detalle_ventas.cantidad) as total_vendido'),
+                DB::raw('SUM(detalle_ventas.subtotal) as total_generado'),
+            ]);
+
+        $idsProductos = $porSucursal->pluck('producto_id')->unique();
+
+        $nombresLocales = Inventario::whereIn('producto_id', $idsProductos)
+            ->get(['producto_id', 'sucursal_id', 'nombre_local'])
+            ->keyBy(fn ($i) => $i->producto_id . '|' . $i->sucursal_id);
+
+        $nombresCatalogo = Producto::whereIn('id', $idsProductos)->pluck('nombre', 'id');
+
+        return $porSucursal
+            ->map(function ($fila) use ($nombresLocales, $nombresCatalogo) {
+                $local = trim((string) $nombresLocales->get($fila->producto_id . '|' . $fila->sucursal_id)?->nombre_local);
+                $fila->nombre = $local !== '' ? $local : ($nombresCatalogo[$fila->producto_id] ?? 'Producto eliminado');
+
+                return $fila;
+            })
+            ->groupBy(fn ($fila) => $fila->producto_id . '|' . CodigoCompartido::clave($fila->nombre))
+            ->map(fn ($grupo) => (object) [
+                'nombre' => $grupo->first()->nombre,
+                'total_vendido' => (int) $grupo->sum('total_vendido'),
+                'total_generado' => (float) $grupo->sum('total_generado'),
+            ])
+            ->sortByDesc('total_vendido')
+            ->take(5)
+            ->values();
     }
 
     private function saldoCajaActual(?int $sucursalId): array

@@ -13,6 +13,24 @@
                 <form method="POST" action="{{ route('productos.store') }}">
                     @csrf
 
+                    @error('duplicado')
+                        <div class="mb-4 rounded border-2 border-red-400 bg-red-50 p-4 text-sm text-red-800">
+                            <div class="font-bold mb-1">Producto duplicado</div>
+                            <p>{{ $message }}</p>
+                        </div>
+                    @enderror
+
+                    @error('confirmo_mismo_producto')
+                        <div class="mb-4 rounded border-2 border-red-400 bg-red-50 p-4 text-sm text-red-800">
+                            <div class="font-bold mb-1">Verifica que sea el mismo producto</div>
+                            <p>{{ $message }}</p>
+                            <label class="mt-3 flex items-start gap-2 font-semibold">
+                                <input type="checkbox" name="confirmo_mismo_producto" value="1" class="mt-1">
+                                <span>Revise los nombres y confirmo que es el mismo producto.</span>
+                            </label>
+                        </div>
+                    @enderror
+
                     <div class="mb-6 rounded border border-blue-100 bg-blue-50 p-4 text-sm text-blue-900">
                         @if($canSelectSucursal)
                             Selecciona la sucursal donde quedará disponible este producto. El producto se crea en el catálogo y su inventario inicial queda solo en la sucursal elegida.

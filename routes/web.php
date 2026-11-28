@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CategoriaController;
 use App\Http\Controllers\ProductoController;
+use App\Http\Controllers\ProductoSucursalController;
 use App\Http\Controllers\EntradaInventarioController;
 use App\Http\Controllers\InventarioController;
 use App\Http\Controllers\InventarioFisicoController;
@@ -66,7 +67,20 @@ Route::middleware('auth')->group(function () {
     |--------------------------------------------------------------------------
     */
 
+    Route::get('/productos/desactivados', [ProductoSucursalController::class, 'desactivados'])
+        ->name('productos.desactivados')
+        ->middleware('permission:productos.ver');
+
+    Route::get('/productos/{producto}/sucursales', [ProductoSucursalController::class, 'index'])
+        ->name('productos.sucursales')
+        ->middleware('permission:productos.ver');
+
+    Route::patch('/productos/{producto}/sucursales', [ProductoSucursalController::class, 'update'])
+        ->name('productos.sucursales.update')
+        ->middleware('permission:productos.ver');
+
     Route::resource('productos', ProductoController::class)
+        ->except('destroy')
         ->middleware('permission:productos.ver');
 
     /*

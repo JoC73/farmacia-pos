@@ -72,7 +72,9 @@
                     <td class="p-2 border">
                         @php
                             $localInventarioForDate = $localInventario;
-                            $fechaVencimiento = $localInventarioForDate?->fecha_vencimiento ?? $producto->fecha_vencimiento;
+                            $fechaVencimiento = $localInventarioForDate
+                                ? $localInventarioForDate->fecha_vencimiento
+                                : $producto->fecha_vencimiento;
                         @endphp
 
                         {{ $fechaVencimiento ? \Carbon\Carbon::parse($fechaVencimiento)->format('d/m/Y') : 'Sin fecha' }}
@@ -89,18 +91,10 @@
                                 Editar
                             </a>
 
-                            <form action="{{ route('productos.destroy', $producto) }}"
-                                  method="POST"
-                                  class="inline">
-                                @csrf
-                                @method('DELETE')
-
-                                <button type="submit"
-                                        onclick="return confirm('¿Deseas desactivar este producto?')"
-                                        class="text-red-600 ml-3">
-                                    Desactivar
-                                </button>
-                            </form>
+                            <a href="{{ route('productos.sucursales', $producto) }}"
+                               class="text-red-600 ml-3">
+                                Sucursales
+                            </a>
                         @elseif($canAdjustLocalInventory)
                             @if($localInventario)
                                 <div class="flex flex-wrap gap-2">
@@ -110,6 +104,11 @@
                                             Precio
                                         </a>
                                     @endif
+
+                                    <a href="{{ route('productos.sucursales', $producto) }}"
+                                       class="inline-flex rounded bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700">
+                                        Desactivar
+                                    </a>
 
                                     <a href="{{ route('inventarios.ajustar', $localInventario) }}"
                                        class="inline-flex rounded bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700">

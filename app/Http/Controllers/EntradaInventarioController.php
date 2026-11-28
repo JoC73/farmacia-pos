@@ -15,7 +15,8 @@ class EntradaInventarioController extends Controller
     {
         $sucursalId = auth()->user()->visibleSucursalId();
 
-        $productos = $this->availableProductsForEntry('', 18);
+        $sucursalPropia = auth()->user()->sucursal_id;
+        $productos = $this->availableProductsForEntry('', 18, $sucursalPropia);
 
         $sucursales = Sucursal::where('estado', true)
             ->when($sucursalId, fn ($query) => $query->whereKey($sucursalId))
@@ -24,19 +25,23 @@ class EntradaInventarioController extends Controller
 
         return view('inventarios.entrada', compact(
             'productos',
-            'sucursales'
+            'sucursales',
+            'sucursalPropia'
         ));
     }
 
     public function searchProducts(Request $request)
     {
         $search = trim((string) $request->input('q', ''));
+        $sucursalId = (int) $request->input('sucursal_id');
 
-        if ($search !== '' && mb_strlen($search) < 2) {
+        if (! $sucursalId || ($search !== '' && mb_strlen($search) < 2)) {
             return response()->json([]);
         }
 
-        return response()->json($this->availableProductsForEntry($search, 30));
+        abort_unless(auth()->user()->canAccessSucursal($sucursalId), 403);
+
+        return response()->json($this->availableProductsForEntry($search, 30, $sucursalId));
     }
 
     public function store(Request $request)
@@ -56,6 +61,20 @@ class EntradaInventarioController extends Controller
         ]);
 
         abort_unless(auth()->user()->canAccessSucursal((int) $request->sucursal_id), 403);
+
+        $idsPedidos = collect($request->productos)->pluck('producto_id')->map(fn ($id) => (int) $id)->unique();
+
+        $idsDeLaSucursal = Inventario::where('sucursal_id', $request->sucursal_id)
+            ->where('activo', true)
+            ->whereIn('producto_id', $idsPedidos)
+            ->whereHas('producto', fn ($query) => $query->where('estado', true))
+            ->pluck('producto_id');
+
+        if ($idsPedidos->diff($idsDeLaSucursal)->isNotEmpty()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'productos' => 'Hay productos que no estan activos en la sucursal destino. Agregalos primero con Crear producto o con el Excel.',
+            ]);
+        }
 
         DB::transaction(function () use ($request) {
 
@@ -103,35 +122,42 @@ class EntradaInventarioController extends Controller
             ->with('success', 'Inventario ingresado correctamente.');
     }
 
-    private function availableProductsForEntry(string $search = '', int $limit = 30)
+    private function availableProductsForEntry(string $search = '', int $limit = 30, ?int $sucursalId = null)
     {
+        if (! $sucursalId) {
+            return collect();
+        }
+
         $normalizedSearch = mb_strtolower($search);
 
         return Producto::query()
-            ->leftJoin('categorias', 'productos.categoria_id', '=', 'categorias.id')
+            ->join('inventarios', 'inventarios.producto_id', '=', 'productos.id')
+            ->where('inventarios.sucursal_id', $sucursalId)
+            ->where('inventarios.activo', true)
             ->where('productos.estado', true)
             ->when($normalizedSearch !== '', function ($query) use ($normalizedSearch) {
                 $like = "%{$normalizedSearch}%";
 
                 $query->where(function ($subquery) use ($like) {
                     $subquery
-                        ->whereRaw('LOWER(productos.nombre) LIKE ?', [$like])
+                        ->whereRaw('LOWER(COALESCE(inventarios.nombre_local, productos.nombre)) LIKE ?', [$like])
                         ->orWhereRaw('LOWER(productos.codigo_barra) LIKE ?', [$like])
-                        ->orWhereRaw('LOWER(COALESCE(productos.laboratorio, \'\')) LIKE ?', [$like])
-                        ->orWhereRaw('LOWER(COALESCE(categorias.nombre, \'\')) LIKE ?', [$like]);
+                        ->orWhereRaw('LOWER(COALESCE(inventarios.laboratorio_local, \'\')) LIKE ?', [$like])
+                        ->orWhereRaw('LOWER(COALESCE(inventarios.categoria_local, \'\')) LIKE ?', [$like]);
                 });
             })
             ->select([
                 'productos.id',
                 'productos.nombre',
                 'productos.codigo_barra',
+                'inventarios.nombre_local',
             ])
-            ->orderByRaw('LOWER(productos.nombre)')
+            ->orderByRaw("LOWER(COALESCE(NULLIF(inventarios.nombre_local, ''), productos.nombre))")
             ->limit($limit)
             ->get()
             ->map(fn ($producto) => [
                 'id' => (string) $producto->id,
-                'nombre' => $producto->nombre,
+                'nombre' => trim((string) $producto->nombre_local) !== '' ? $producto->nombre_local : $producto->nombre,
                 'codigo_barra' => $producto->codigo_barra,
             ]);
     }

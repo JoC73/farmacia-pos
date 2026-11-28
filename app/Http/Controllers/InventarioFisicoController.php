@@ -44,6 +44,9 @@ class InventarioFisicoController extends Controller
                 ->where('activo', true),
         ])
             ->where('estado', true)
+            ->whereHas('inventarios', fn ($query) => $query
+                ->where('sucursal_id', $sucursal->id)
+                ->where('activo', true))
             ->ordenadoPorNombre()
             ->get();
 
@@ -159,12 +162,8 @@ class InventarioFisicoController extends Controller
                     ->lockForUpdate()
                     ->first();
 
-                if (!$inventario) {
-                    $inventario = Inventario::create([
-                        'producto_id' => $row['producto_id'],
-                        'sucursal_id' => $data['sucursal_id'],
-                        'existencia' => 0,
-                    ]);
+                if (!$inventario || !$inventario->activo) {
+                    continue;
                 }
 
                 $existenciaAnterior = (int) $inventario->existencia;
@@ -362,7 +361,12 @@ class InventarioFisicoController extends Controller
             ->where('activo', true)
             ->first();
 
-        $sistema = (int) ($inventario?->existencia ?? 0);
+        if (!$inventario || !$producto->estado) {
+            $errors->push("Linea {$line}: el producto no esta activo en esta sucursal.");
+            return;
+        }
+
+        $sistema = (int) $inventario->existencia;
         $fisica = (int) $fisica;
 
         $previewRows->push([

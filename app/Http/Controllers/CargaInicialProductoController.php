@@ -7,11 +7,14 @@ use App\Models\Inventario;
 use App\Models\MovimientoInventario;
 use App\Models\Producto;
 use App\Models\Sucursal;
+use App\Support\CodigoCompartido;
 use DateTimeInterface;
 use InvalidArgumentException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Reader\XLSX\Reader as XlsxReader;
 use OpenSpout\Writer\XLSX\Writer as XlsxWriter;
@@ -100,6 +103,10 @@ class CargaInicialProductoController extends Controller
             [$previewRows, $importErrors] = $this->parseXlsx(
                 $request->file('archivo')->getRealPath()
             );
+
+            if ($importErrors->isEmpty()) {
+                [$previewRows, $importErrors] = $this->compararConSucursales($previewRows->values(), $sucursalIds);
+            }
         } catch (\Throwable $exception) {
             report($exception);
 
@@ -141,7 +148,15 @@ class CargaInicialProductoController extends Controller
             'sucursal_ids.*' => ['required', 'integer', 'exists:sucursales,id'],
             'modo_carga' => ['required', 'in:actualizar,reemplazar'],
             'preview_token' => ['required', 'string'],
+            'decisiones' => ['nullable', 'json'],
         ]);
+
+        // Cada elemento "fila|sucursal|campo" significa "usar el valor del Excel".
+        // Lo que no venga en la lista conserva el valor actual de la sucursal.
+        $usarExcel = array_flip(array_filter(
+            (array) json_decode($data['decisiones'] ?? '[]', true),
+            'is_string'
+        ));
 
         $sucursalIds = $this->normalizeSucursalIds($data['sucursal_ids']);
         $this->authorizeSucursalesAccess($sucursalIds);
@@ -177,10 +192,16 @@ class CargaInicialProductoController extends Controller
         $inventariosOcultados = 0;
         $movimientos = 0;
 
-        DB::transaction(function () use ($rows, $sucursalIds, $modoCarga, &$creados, &$existentes, &$inventariosActualizados, &$inventariosOcultados, &$movimientos) {
+        DB::transaction(function () use ($rows, $sucursalIds, $modoCarga, $usarExcel, &$creados, &$existentes, &$inventariosActualizados, &$inventariosOcultados, &$movimientos) {
             $productIdsInFile = collect();
 
-            foreach ($rows as $row) {
+            Sucursal::whereIn('id', $sucursalIds)->orderBy('id')->lockForUpdate()->get();
+
+            // Respaldo de la pantalla, con los datos actuales: si algo no pasa,
+            // no se guarda nada de la carga.
+            $this->validarCargaAntesDeGuardar($rows->values(), $sucursalIds, $usarExcel);
+
+            foreach ($rows->values() as $indice => $row) {
                 $producto = $this->findExistingProduct($row['codigo_barra'], $row['nombre'], $row['laboratorio']);
 
                 if ($producto) {
@@ -199,7 +220,7 @@ class CargaInicialProductoController extends Controller
                         'laboratorio' => $row['laboratorio'],
                         'costo' => $row['costo'],
                         'precio_venta' => $row['precio_venta'],
-                        'stock_minimo' => $row['stock_minimo'],
+                        'stock_minimo' => $row['stock_minimo'] ?? 5,
                         'fecha_vencimiento' => $row['fecha_vencimiento'],
                         'descripcion' => $row['descripcion'],
                         'estado' => true,
@@ -207,59 +228,32 @@ class CargaInicialProductoController extends Controller
                     $creados++;
                 }
 
+                $producto->restaurarEnCatalogo();
+
                 $productIdsInFile->push($producto->id);
 
                 foreach ($sucursalIds as $sucursalId) {
-                    $inventario = Inventario::firstOrCreate(
-                        [
-                            'producto_id' => $producto->id,
-                            'sucursal_id' => $sucursalId,
-                        ],
-                        [
-                            'nombre_local' => $row['nombre'],
-                            'categoria_local' => $row['categoria'],
-                            'laboratorio_local' => $row['laboratorio'],
-                            'costo_local' => $row['costo'],
-                            'precio_venta_local' => $row['precio_venta'],
-                            'stock_minimo_local' => $row['stock_minimo'],
-                            'descripcion_local' => $row['descripcion'],
-                            'activo' => true,
-                            'existencia' => 0,
-                        ]
-                    );
+                    $inventario = Inventario::where('producto_id', $producto->id)
+                        ->where('sucursal_id', $sucursalId)
+                        ->lockForUpdate()
+                        ->first();
 
-                    $existenciaAnterior = (int) $inventario->existencia;
-                    $existenciaNueva = (int) $row['existencia_inicial'];
-                    $nombreAnterior = trim((string) $inventario->nombre_local);
-                    $nombreNuevo = trim((string) $row['nombre']);
-                    $nombreCambio = $nombreAnterior !== $nombreNuevo;
-                    $datosLocalesCambio =
-                        trim((string) $inventario->categoria_local) !== trim((string) $row['categoria'])
-                        || trim((string) $inventario->laboratorio_local) !== trim((string) $row['laboratorio'])
-                        || (float) $inventario->costo_local !== (float) $row['costo']
-                        || (float) $inventario->precio_venta_local !== (float) $row['precio_venta']
-                        || (int) $inventario->stock_minimo_local !== (int) $row['stock_minimo']
-                        || trim((string) $inventario->descripcion_local) !== trim((string) $row['descripcion']);
-
-                    $fechaAnterior = optional($inventario->fecha_vencimiento)->format('Y-m-d');
-                    $fechaNueva = $row['fecha_vencimiento'];
-                    $fechaCambio = $fechaAnterior !== $fechaNueva;
-
-                    if ($existenciaNueva !== $existenciaAnterior || $fechaCambio || $nombreCambio || $datosLocalesCambio || ! $inventario->activo) {
-                        $inventario->update([
-                            'nombre_local' => $nombreNuevo,
-                            'categoria_local' => $row['categoria'],
-                            'laboratorio_local' => $row['laboratorio'],
-                            'costo_local' => $row['costo'],
-                            'precio_venta_local' => $row['precio_venta'],
-                            'stock_minimo_local' => $row['stock_minimo'],
-                            'descripcion_local' => $row['descripcion'],
-                            'activo' => true,
-                            'existencia' => $existenciaNueva,
-                            'fecha_vencimiento' => $fechaNueva,
-                        ]);
-
+                    if (! $inventario) {
+                        $inventario = $this->crearInventarioDesdeFila($producto, $sucursalId, $row);
+                        $existenciaAnterior = 0;
+                        $existenciaNueva = (int) $inventario->existencia;
                         $inventariosActualizados++;
+                    } else {
+                        $existenciaAnterior = (int) $inventario->existencia;
+
+                        $inventario->fill($this->cambiosParaInventario($row, $indice, $sucursalId, $usarExcel));
+
+                        if ($inventario->isDirty()) {
+                            $inventario->save();
+                            $inventariosActualizados++;
+                        }
+
+                        $existenciaNueva = (int) $inventario->existencia;
                     }
 
                     if ($existenciaNueva !== $existenciaAnterior) {
@@ -323,6 +317,252 @@ class CargaInicialProductoController extends Controller
         return redirect()
             ->route('inventarios.index')
             ->with('success', "Carga aplicada en " . count($sucursalIds) . " sucursal(es). Modo: {$modoCarga}. Productos creados: {$creados}. Productos existentes reutilizados: {$existentes}. Inventarios actualizados: {$inventariosActualizados}. Ocultados por reemplazo: {$inventariosOcultados}. Movimientos: {$movimientos}.");
+    }
+
+    private function validarCargaAntesDeGuardar($rows, array $sucursalIds, array $confirmados): void
+    {
+        [$comparadas, $errores] = $this->compararConSucursales($rows, $sucursalIds);
+
+        if ($errores->isNotEmpty()) {
+            $this->cancelarCarga('No se aplico la carga. ' . $errores->take(3)->implode(' | '));
+        }
+
+        $sinConfirmar = $comparadas->flatMap(fn (array $row, int $indice) => collect($row['sucursales'])
+            ->filter(fn (array $s) => $s['conflicto'] && ! isset($confirmados["{$indice}|{$s['sucursal_id']}|mismo"]))
+            ->map(fn (array $s) => "codigo {$row['codigo_barra']} en {$s['sucursal']}: Excel '{$row['nombre']}'"))
+            ->values();
+
+        if ($sinConfirmar->isNotEmpty()) {
+            $this->cancelarCarga('No se aplico la carga. Hay ' . $sinConfirmar->count() . ' codigo(s) con nombre distinto sin confirmar, por ejemplo: ' . $sinConfirmar->take(3)->implode(' | ') . '.');
+        }
+    }
+
+    private function cancelarCarga(string $mensaje): never
+    {
+        throw new HttpResponseException(
+            redirect()->route('inventarios.carga-inicial')->with('error', $mensaje)
+        );
+    }
+
+    /**
+     * Ninguna sucursal puede terminar con el mismo producto bajo dos codigos.
+     * Solo se revisan las filas que crean o renombran un producto, para que
+     * los duplicados antiguos no impidan actualizar precios o existencias.
+     */
+    private function duplicadosEnLaCarga($rows, Sucursal $sucursal, $inventarios)
+    {
+        $final = $inventarios
+            ->values()
+            ->mapWithKeys(fn (Inventario $i) => [(string) $i->producto_id => [
+                'nombre' => $i->nombre_mostrado,
+                'laboratorio' => (string) $i->laboratorio_local,
+                'codigo' => $i->producto->codigo_barra ?? '-',
+                'activo' => $i->activo,
+                'linea' => null,
+            ]])
+            ->all();
+
+        $errores = collect();
+        $porRevisar = [];
+
+        foreach ($rows as $indice => $row) {
+            $clave = $row['producto_id'] ? (string) $row['producto_id'] : "nuevo:{$indice}";
+            $actual = $final[$clave] ?? null;
+
+            if ($actual && $actual['linea']) {
+                $errores->push("Linea {$row['linea']}: es el mismo producto de la linea {$actual['linea']}. Deja una sola fila.");
+
+                continue;
+            }
+
+            if (! $actual || CodigoCompartido::clave($actual['nombre']) !== CodigoCompartido::clave($row['nombre'])) {
+                $porRevisar[$clave] = $row['linea'];
+            }
+
+            $final[$clave] = [
+                'nombre' => $row['nombre'],
+                'laboratorio' => $row['laboratorio'] !== '' ? $row['laboratorio'] : ($actual['laboratorio'] ?? ''),
+                'codigo' => $actual['codigo'] ?? $row['codigo_barra'],
+                'activo' => true,
+                'linea' => $row['linea'],
+            ];
+        }
+
+        $porNombre = [];
+
+        foreach ($final as $otraClave => $otro) {
+            $porNombre[CodigoCompartido::clave($otro['nombre'])][$otraClave] = $otro;
+        }
+
+        foreach ($porRevisar as $clave => $linea) {
+            $producto = $final[$clave];
+
+            foreach ($porNombre[CodigoCompartido::clave($producto['nombre'])] as $otraClave => $otro) {
+                if ((string) $otraClave === (string) $clave
+                    || ! CodigoCompartido::mismoProducto($producto['nombre'], $producto['laboratorio'], $otro['nombre'], $otro['laboratorio'])) {
+                    continue;
+                }
+
+                $errores->push($otro['linea']
+                    ? "Linea {$linea}: \"{$producto['nombre']}\" se repite en la linea {$otro['linea']} con otro codigo ({$sucursal->nombre}). Deja un solo codigo."
+                    : "Linea {$linea}: \"{$producto['nombre']}\" ya esta registrado en {$sucursal->nombre} con el codigo {$otro['codigo']}" . ($otro['activo'] ? '' : ' (desactivado; con ese codigo se reactiva)') . ". Usa ese codigo en el Excel; no se creara un duplicado.");
+
+                break;
+            }
+        }
+
+        return $errores;
+    }
+
+    /** Producto nuevo en la sucursal: se guarda exactamente lo que trae el Excel. */
+    private function crearInventarioDesdeFila(Producto $producto, int $sucursalId, array $row): Inventario
+    {
+        if ($row['costo'] === null || $row['precio_venta'] === null) {
+            throw ValidationException::withMessages([
+                'archivo' => "Falta costo o precio de {$row['nombre']}. Vuelve a validar el archivo.",
+            ]);
+        }
+
+        $inventario = Inventario::create([
+            'producto_id' => $producto->id,
+            'sucursal_id' => $sucursalId,
+            'nombre_local' => $row['nombre'],
+            'costo_local' => $row['costo'],
+            'precio_venta_local' => $row['precio_venta'],
+            'stock_minimo_local' => $row['stock_minimo'] ?? 5,
+            'fecha_vencimiento' => $row['fecha_vencimiento'],
+            'activo' => true,
+            'existencia' => $row['existencia_inicial'] ?? 0,
+        ]);
+
+        // Un texto vacio queda vacio: no hereda datos del catalogo comun.
+        $inventario->update([
+            'categoria_local' => (string) $row['categoria'],
+            'laboratorio_local' => (string) $row['laboratorio'],
+            'descripcion_local' => (string) $row['descripcion'],
+        ]);
+
+        return $inventario;
+    }
+
+    /**
+     * Producto que ya existe en la sucursal: las celdas vacias conservan el
+     * valor actual, y costo y precio solo cambian si se eligio el del Excel.
+     */
+    private function cambiosParaInventario(array $row, int $indice, int $sucursalId, array $usarExcel): array
+    {
+        $cambios = [
+            'nombre_local' => trim((string) $row['nombre']),
+            'activo' => true,
+        ];
+
+        $opcionales = [
+            'categoria_local' => $row['categoria'],
+            'laboratorio_local' => $row['laboratorio'],
+            'descripcion_local' => $row['descripcion'],
+            'stock_minimo_local' => $row['stock_minimo'],
+            'fecha_vencimiento' => $row['fecha_vencimiento'],
+            'existencia' => $row['existencia_inicial'],
+        ];
+
+        foreach ($opcionales as $columna => $valor) {
+            if ($valor !== null && $valor !== '') {
+                $cambios[$columna] = $valor;
+            }
+        }
+
+        foreach (['costo' => 'costo_local', 'precio_venta' => 'precio_venta_local'] as $campo => $columna) {
+            if ($row[$campo] !== null && isset($usarExcel["{$indice}|{$sucursalId}|{$campo}"])) {
+                $cambios[$columna] = $row[$campo];
+            }
+        }
+
+        return $cambios;
+    }
+
+    /**
+     * Agrega a cada fila los datos actuales de cada sucursal elegida y exige
+     * costo y precio cuando el producto es nuevo en alguna de ellas.
+     */
+    private function compararConSucursales($rows, array $sucursalIds): array
+    {
+        $errors = collect();
+        $sucursales = Sucursal::whereIn('id', $sucursalIds)->orderBy('nombre')->get();
+
+        // Todo se consulta una sola vez: con archivos grandes, consultar por
+        // fila podia superar el tiempo limite del servidor.
+        $porCodigo = Producto::whereIn('codigo_barra', $rows->pluck('codigo_barra')->filter()->values()->all())
+            ->get()
+            ->keyBy('codigo_barra');
+        $porIdentidad = $this->productLookup()['by_identity'];
+
+        $inventariosPorSucursal = Inventario::with(['producto.categoria', 'sucursal'])
+            ->whereIn('sucursal_id', $sucursales->pluck('id'))
+            ->get()
+            ->groupBy('sucursal_id')
+            ->map(fn ($grupo) => $grupo->keyBy('producto_id'));
+
+        $nombresRegistrados = [];
+
+        $rows = $rows->map(function (array $row, int $indice) use ($sucursales, $errors, $porCodigo, $porIdentidad, $inventariosPorSucursal, &$nombresRegistrados) {
+            $codigo = trim((string) $row['codigo_barra']);
+            $producto = ($codigo !== '' ? $porCodigo->get($codigo) : null)
+                ?? $porIdentidad->get($this->productIdentityKey($row['nombre'], $row['laboratorio']));
+
+            $row['producto_id'] = $producto?->id;
+
+            $row['sucursales'] = $sucursales->map(function (Sucursal $sucursal) use ($producto, $row, $errors, $inventariosPorSucursal, &$nombresRegistrados) {
+                $inventario = $producto
+                    ? $inventariosPorSucursal->get($sucursal->id)?->get($producto->id)
+                    : null;
+
+                if (! $inventario && ($row['costo'] === null || $row['precio_venta'] === null)) {
+                    $errors->push("Linea {$row['linea']}: costo y precio_venta son obligatorios porque el producto es nuevo en {$sucursal->nombre}.");
+                }
+
+                $conflicto = null;
+
+                if ($inventario) {
+                    $conflicto = CodigoCompartido::clave($inventario->nombre_mostrado) === CodigoCompartido::clave($row['nombre'])
+                        ? null
+                        : $sucursal->nombre . ': ' . $inventario->nombre_mostrado;
+                } elseif ($producto) {
+                    // solo para codigos nuevos en la sucursal; se consulta una vez por producto
+                    $nombresRegistrados[$producto->id . '|' . $row['nombre']] ??= [CodigoCompartido::conflictoAlAsignar($producto, $row['nombre'])];
+                    $conflicto = $nombresRegistrados[$producto->id . '|' . $row['nombre']][0];
+                }
+
+                return [
+                    'sucursal_id' => $sucursal->id,
+                    'sucursal' => $sucursal->nombre,
+                    'conflicto' => $conflicto,
+                    'actual' => $inventario ? [
+                        'activo' => $inventario->activo && $producto->estado,
+                        'nombre' => $inventario->nombre_mostrado,
+                        'categoria' => (string) $inventario->categoria_local,
+                        'laboratorio' => (string) $inventario->laboratorio_local,
+                        'descripcion' => (string) $inventario->descripcion_local,
+                        'costo' => $inventario->costo_mostrado,
+                        'precio_venta' => $inventario->precio_venta_mostrado,
+                        'stock_minimo' => $inventario->stock_minimo_mostrado,
+                        'existencia' => (int) $inventario->existencia,
+                        'fecha_vencimiento' => optional($inventario->fecha_vencimiento)->format('Y-m-d'),
+                    ] : null,
+                ];
+            })->values()->all();
+
+            return $row;
+        });
+
+        foreach ($sucursales as $sucursal) {
+            $errors = $errors->merge($this->duplicadosEnLaCarga(
+                $rows,
+                $sucursal,
+                $inventariosPorSucursal->get($sucursal->id, collect())
+            ));
+        }
+
+        return [$rows, $errors];
     }
 
     private function parseXlsx(string $path): array
@@ -400,25 +640,21 @@ class CargaInicialProductoController extends Controller
             return;
         }
 
-        if ($existencia === '') {
-            $existencia = '0';
-        }
-
-        if (!ctype_digit($existencia)) {
+        if ($existencia !== '' && !ctype_digit($existencia)) {
             $errors->push("Linea {$line}: existencia_inicial debe ser un numero entero mayor o igual a 0.");
             return;
         }
 
-        $costo = $this->numberValue($row['costo'] ?? 0);
-        $precio = $this->numberValue($row['precio_venta'] ?? 0);
-        $stockMinimo = $this->integerTextValue($row['stock_minimo'] ?? '5');
+        $costo = $this->numberValue($row['costo'] ?? null);
+        $precio = $this->numberValue($row['precio_venta'] ?? null);
+        $stockMinimo = $this->integerTextValue($row['stock_minimo'] ?? '');
 
-        if ($costo < 0 || $precio < 0) {
+        if (($costo !== null && $costo < 0) || ($precio !== null && $precio < 0)) {
             $errors->push("Linea {$line}: costo y precio_venta no pueden ser negativos.");
             return;
         }
 
-        if ($stockMinimo === '' || !ctype_digit($stockMinimo)) {
+        if ($stockMinimo !== '' && !ctype_digit($stockMinimo)) {
             $errors->push("Linea {$line}: stock_minimo debe ser un numero entero mayor o igual a 0.");
             return;
         }
@@ -459,6 +695,7 @@ class CargaInicialProductoController extends Controller
         $productoExistente = $this->findExistingProductFromLookup($productLookup, $codigo, $nombre, $laboratorio);
 
         $previewRows->push([
+            'linea' => $line,
             'codigo_barra' => $productoExistente?->codigo_barra ?? $codigo,
             'codigo_generado' => $codigo === '' && ! $productoExistente,
             'accion' => $productoExistente ? 'Actualizar inventario' : 'Crear producto',
@@ -471,9 +708,9 @@ class CargaInicialProductoController extends Controller
             'laboratorio' => $laboratorio,
             'costo' => $costo,
             'precio_venta' => $precio,
-            'stock_minimo' => (int) $stockMinimo,
+            'stock_minimo' => $stockMinimo === '' ? null : (int) $stockMinimo,
             'fecha_vencimiento' => $fechaVencimiento,
-            'existencia_inicial' => (int) $existencia,
+            'existencia_inicial' => $existencia === '' ? null : (int) $existencia,
             'descripcion' => $descripcion,
         ]);
     }
@@ -597,9 +834,10 @@ class CargaInicialProductoController extends Controller
 
     private function nextInternalCodeNumber(): int
     {
-        $max = Producto::whereRaw("codigo_barra ~ '^[0-9]+$'")
-            ->selectRaw('MAX(CAST(codigo_barra AS INTEGER)) as max_code')
-            ->value('max_code');
+        $max = Producto::pluck('codigo_barra')
+            ->filter(fn ($codigo) => ctype_digit((string) $codigo) && strlen((string) $codigo) <= 9)
+            ->map(fn ($codigo) => (int) $codigo)
+            ->max();
 
         return ((int) $max) + 1;
     }
@@ -668,10 +906,10 @@ class CargaInicialProductoController extends Controller
             ->isEmpty();
     }
 
-    private function numberValue($value): float
+    private function numberValue($value): ?float
     {
         if ($value === null || $value === '') {
-            return 0;
+            return null;
         }
 
         if (is_int($value) || is_float($value)) {
@@ -681,7 +919,7 @@ class CargaInicialProductoController extends Controller
         $value = $this->textValue($value);
 
         if ($value === '') {
-            return 0;
+            return null;
         }
 
         $value = str_replace(['Q', 'q', ' '], '', $value);

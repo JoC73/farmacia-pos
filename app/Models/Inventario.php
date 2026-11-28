@@ -28,6 +28,54 @@ class Inventario extends Model
         'fecha_vencimiento' => 'date',
     ];
 
+    private const TEXTOS_LOCALES = [
+        'nombre_local',
+        'categoria_local',
+        'laboratorio_local',
+        'descripcion_local',
+    ];
+
+    /**
+     * Todo inventario nace con datos propios, venga de compras, entradas,
+     * Excel o cualquier otro flujo. Asi un cambio posterior del catalogo no
+     * se propaga a las sucursales.
+     */
+    protected static function booted(): void
+    {
+        static::creating(function (Inventario $inventario) {
+            $inventario->completarDatosLocales();
+        });
+    }
+
+    public function completarDatosLocales(): void
+    {
+        $producto = Producto::with('categoria')->find($this->producto_id);
+
+        if (! $producto) {
+            return;
+        }
+
+        $catalogo = [
+            'nombre_local' => $producto->nombre,
+            'categoria_local' => $producto->categoria?->nombre,
+            'laboratorio_local' => $producto->laboratorio,
+            'descripcion_local' => $producto->descripcion,
+            'costo_local' => $producto->costo ?? 0,
+            'precio_venta_local' => $producto->precio_venta ?? 0,
+            'stock_minimo_local' => $producto->stock_minimo ?? 0,
+        ];
+
+        foreach ($catalogo as $campo => $valor) {
+            $actual = $this->getAttributes()[$campo] ?? null;
+            $esTexto = in_array($campo, self::TEXTOS_LOCALES, true);
+            $vacio = $esTexto ? trim((string) $actual) === '' : ($actual === null || $actual === '');
+
+            if ($vacio) {
+                $this->setAttribute($campo, $esTexto ? (string) $valor : $valor);
+            }
+        }
+    }
+
     public function producto()
     {
         return $this->belongsTo(Producto::class);
@@ -42,16 +90,20 @@ class Inventario extends Model
 
     public function getCategoriaMostradaAttribute(): string
     {
-        return trim((string) $this->categoria_local) !== ''
-            ? $this->categoria_local
-            : ($this->producto->categoria->nombre ?? 'Sin categoria');
+        if ($this->categoria_local !== null) {
+            return trim($this->categoria_local) !== '' ? $this->categoria_local : 'Sin categoria';
+        }
+
+        return $this->producto->categoria->nombre ?? 'Sin categoria';
     }
 
     public function getLaboratorioMostradoAttribute(): string
     {
-        return trim((string) $this->laboratorio_local) !== ''
-            ? $this->laboratorio_local
-            : (trim((string) ($this->producto->laboratorio ?? '')) ?: '-');
+        if ($this->laboratorio_local !== null) {
+            return trim($this->laboratorio_local) !== '' ? $this->laboratorio_local : '-';
+        }
+
+        return trim((string) ($this->producto->laboratorio ?? '')) ?: '-';
     }
 
     public function getCostoMostradoAttribute(): float

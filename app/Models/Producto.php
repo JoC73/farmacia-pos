@@ -31,6 +31,21 @@ class Producto extends Model
             ->orderBy('nombre');
     }
 
+    /**
+     * Un producto desactivado en todo el catalogo vuelve a estar disponible,
+     * pero queda desactivado en cada sucursal: solo reaparece donde se active
+     * o se asigne expresamente.
+     */
+    public function restaurarEnCatalogo(): void
+    {
+        if ($this->estado) {
+            return;
+        }
+
+        $this->inventarios()->update(['activo' => false]);
+        $this->update(['estado' => true]);
+    }
+
     public function inventarios()
     {
         return $this->hasMany(Inventario::class);

@@ -137,6 +137,21 @@ if (!$user->sucursal_id) {
         );
 }
 
+        $idsPedidos = collect($request->productos)->pluck('producto_id')->map(fn ($id) => (int) $id)->unique();
+
+        $idsDeLaSucursal = Inventario::where('sucursal_id', $user->sucursal_id)
+            ->where('activo', true)
+            ->whereIn('producto_id', $idsPedidos)
+            ->whereHas('producto', fn ($query) => $query->where('estado', true))
+            ->pluck('producto_id');
+
+        if ($idsPedidos->diff($idsDeLaSucursal)->isNotEmpty()) {
+            return redirect()
+                ->back()
+                ->withInput()
+                ->with('error', 'Hay productos que no estan activos en tu sucursal. Agregalos primero con Crear producto o con el Excel.');
+        }
+
         DB::transaction(function () use ($request) {
 
             $user = auth()->user();
